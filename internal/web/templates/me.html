@@ -1,0 +1,26 @@
+{{define "me"}}{{template "top" .}}
+<div class="head"><div><h1>我的账号</h1><p class="sub">{{.Account.Name}} · {{roleName .Account.Role}}</p></div></div>
+<section class="card">
+  <h2>登录了 NextShell 的设备</h2>
+  {{with .Data.Devices}}
+  <table class="plain">
+    <thead><tr><th>设备</th><th>登录于</th><th>最近同步</th><th></th></tr></thead>
+    <tbody>{{range .}}<tr>
+      <td>{{.Name}}</td><td class="muted">{{since .CreatedAt}}</td><td class="muted">{{if .SeenAt}}{{since .SeenAt}}{{else}}—{{end}}</td>
+      <td class="right"><form method="post" action="/me/devices/{{.ID}}/revoke" data-confirm="让「{{.Name}}」退出登录？它会停止同步，并删掉本机上的同步数据。"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button class="danger">退出登录</button></form></td>
+    </tr>{{end}}</tbody>
+  </table>
+  {{else}}<p class="muted">还没有设备登录。在 NextShell 的 设置 → 云同步 里填这个面板的地址。</p>{{end}}
+</section>
+<section class="card">
+  <h2>修改密码</h2>
+  <form method="post" action="/me/password" class="stack narrow-form">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>当前密码<input name="current" type="password" autocomplete="current-password" required></label>
+    <label>新密码<input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
+    <label>再输一次<input name="confirm" type="password" autocomplete="new-password" minlength="10" required></label>
+    <p class="hint">至少 10 个字符。修改后所有设备和浏览器都要重新登录。</p>
+    <button class="primary">修改密码</button>
+  </form>
+</section>
+{{template "bottom" .}}{{end}}

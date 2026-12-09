@@ -1,0 +1,34 @@
+{{define "space_admin"}}{{template "top" .}}{{with .Data}}
+<p class="crumb"><a href="/admin/spaces">共享空间</a> /</p>
+<div class="head"><div><h1>{{.Space.Name}}</h1><p class="sub">{{.Hosts}} 台主机 · <a href="/s/{{.Space.ID}}">打开</a></p></div></div>
+<section class="card">
+  <h2>名称</h2>
+  <form method="post" action="/admin/spaces/{{.Space.ID}}/rename" class="inline">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input name="name" value="{{.Space.Name}}" required maxlength="200" aria-label="空间名">
+    <button>改名</button>
+  </form>
+</section>
+<section class="card">
+  <h2>谁能看见</h2>
+  <p class="muted">管理员：{{range $i, $a := .Admins}}{{if $i}}、{{end}}{{$a.Name}}{{end}}（总能看见并修改）</p>
+  {{if .Members}}
+  <form method="post" action="/admin/spaces/{{.Space.ID}}/viewers" class="stack">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <fieldset class="checks"><legend>能看见的员工（只读）</legend>
+    {{range .Members}}<label class="check"><input type="checkbox" name="viewer" value="{{.ID}}"{{if .Checked}} checked{{end}}> {{.Name}}</label>{{end}}
+    </fieldset>
+    <div><button class="primary">保存</button></div>
+  </form>
+  {{else}}<p class="muted">还没有员工账号。</p>{{end}}
+</section>
+<section class="card danger-card">
+  <h2>删除空间</h2>
+  <p>空间里的 {{.Hosts}} 台主机会一起删除，所有人的 NextShell 下次同步时会移除它们。这不能撤销。</p>
+  <form method="post" action="/admin/spaces/{{.Space.ID}}/delete" class="inline">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input name="confirm" required placeholder="输入空间名确认" aria-label="输入空间名确认" autocomplete="off">
+    <button class="danger">删除</button>
+  </form>
+</section>
+{{end}}{{template "bottom" .}}{{end}}

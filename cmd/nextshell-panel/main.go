@@ -1,5 +1,5 @@
-// Command nextshell-panel is the self-hosted NextShell cloud SSH panel. For now it serves Sync API v1
-// and manages accounts from the command line; the web panel comes later.
+// Command nextshell-panel is the self-hosted NextShell cloud SSH panel: the web panel and Sync API v1
+// on one port, and account management from the command line.
 package main
 
 import (
@@ -21,6 +21,7 @@ import (
 	"golang.org/x/term"
 	"nextshell.dev/panel/internal/api"
 	"nextshell.dev/panel/internal/store"
+	"nextshell.dev/panel/internal/web"
 	"nextshell.dev/v2/syncapi"
 )
 
@@ -155,6 +156,7 @@ func serve(args []string) error {
 	}
 	mux := http.NewServeMux()
 	mux.Handle(syncapi.Prefix+"/", api.New(st, "nextshell-panel"))
+	mux.Handle("/", web.New(st))
 	srv := &http.Server{
 		Addr:              *listen,
 		Handler:           mux,
@@ -177,7 +179,7 @@ func serve(args []string) error {
 	if *cert != "" {
 		scheme = "https"
 	}
-	log.Printf("Sync API v1 在 %s://%s%s", scheme, *listen, syncapi.Prefix)
+	log.Printf("面板在 %s://%s/ ，Sync API v1 在 %s", scheme, *listen, syncapi.Prefix)
 	if *cert != "" {
 		e = srv.ListenAndServeTLS(*cert, *key)
 	} else {

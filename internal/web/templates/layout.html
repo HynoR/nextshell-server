@@ -1,0 +1,51 @@
+{{define "top"}}<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · NextShell Panel</title>
+<link rel="stylesheet" href="/static/panel.css">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<script src="/static/panel.js" defer></script>
+</head>
+<body{{if not .Account.ID}} class="bare"{{end}}>
+{{if .Account.ID}}
+<header class="bar">
+  <a class="brand" href="/"><img src="/static/icon.svg" alt="" width="22" height="22"><span>NextShell <b>Panel</b></span></a>
+  <nav class="links">
+    {{if .Admin}}<a href="/admin/spaces"{{if eq .Section "spaces"}} aria-current="page"{{end}}>共享空间</a>
+    <a href="/admin/accounts"{{if eq .Section "accounts"}} aria-current="page"{{end}}>账号</a>{{end}}
+    <a href="/me" class="who"{{if eq .Section "me"}} aria-current="page"{{end}}>{{.Account.Name}} <span class="role">{{roleName .Account.Role}}</span></a>
+    <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="link">退出</button></form>
+  </nav>
+</header>
+<div class="shell">
+<aside class="spaces" aria-label="空间">
+  <h2>空间</h2>
+  <ul>
+  {{range .Spaces}}<li><a href="/s/{{.ID}}"{{if .Current}} aria-current="page"{{end}}><span class="ico {{if .Personal}}personal{{else if .Locked}}locked{{else}}shared{{end}}" aria-hidden="true"></span><span class="name">{{.Name}}</span>{{if .Locked}}<span class="tag">只读</span>{{end}}</a></li>
+  {{else}}<li class="empty">没有空间</li>{{end}}
+  </ul>
+</aside>
+<main>
+{{else}}
+<main class="center">
+{{end}}
+{{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+{{end}}
+
+{{define "bottom"}}
+</main>
+{{if .Account.ID}}</div>{{end}}
+</body>
+</html>
+{{end}}
+
+{{define "error"}}{{template "top" .}}
+<section class="card narrow">
+  <h1>{{.Title}}</h1>
+  <p>{{.Message}}</p>
+  <p><a href="/">回到首页</a></p>
+</section>
+{{template "bottom" .}}{{end}}

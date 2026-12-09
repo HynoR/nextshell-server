@@ -1,0 +1,32 @@
+{{define "accounts"}}{{template "top" .}}
+<div class="head"><div><h1>账号</h1><p class="sub">管理员可读写所有共享空间；员工只能查看和连接被允许看见的空间。每个账号另有自己的私人空间。</p></div></div>
+<section class="card">
+  <table class="plain">
+    <thead><tr><th>账号</th><th>角色</th><th>重设密码</th></tr></thead>
+    <tbody>{{range .Data}}<tr>
+      <td>{{.Name}}{{if eq .Name $.Account.Name}} <span class="tag">你</span>{{end}}</td>
+      <td>{{if eq .Name $.Account.Name}}{{roleName .Role}}{{else}}
+        <form method="post" action="/admin/accounts/{{.Name}}/role" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <select name="role" aria-label="角色"><option value="admin"{{if eq .Role "admin"}} selected{{end}}>管理员</option><option value="member"{{if eq .Role "member"}} selected{{end}}>员工</option></select>
+          <button>保存</button>
+        </form>{{end}}</td>
+      <td><form method="post" action="/admin/accounts/{{.Name}}/password" class="inline" data-confirm="重设 {{.Name}} 的密码？它的所有设备都会退出登录。">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input name="password" type="password" autocomplete="new-password" minlength="10" required placeholder="新密码" aria-label="新密码">
+          <button>重设</button>
+        </form></td>
+    </tr>{{end}}</tbody>
+  </table>
+</section>
+<section class="card">
+  <h2>新建账号</h2>
+  <form method="post" action="/admin/accounts" class="inline wrap">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input name="name" required maxlength="200" placeholder="账号名" aria-label="账号名" autocomplete="off">
+    <input name="password" type="password" required minlength="10" placeholder="初始密码（至少 10 位）" aria-label="初始密码" autocomplete="new-password">
+    <select name="role" aria-label="角色"><option value="member">员工</option><option value="admin">管理员</option></select>
+    <button class="primary">新建</button>
+  </form>
+</section>
+{{template "bottom" .}}{{end}}

@@ -1,0 +1,68 @@
+{{define "space"}}{{template "top" .}}{{with .Data}}
+<div class="head">
+  <div>
+    <h1>{{.Space.Name}}{{if .Space.Locked}} <span class="tag">只读</span>{{end}}</h1>
+    <p class="sub">{{.Total}} 台主机{{if .Space.Locked}} · 你可以查看和连接，不能修改{{end}}</p>
+  </div>
+  <div class="actions">
+    <form method="get" class="search" role="search"><input name="q" value="{{.Query}}" placeholder="搜索名称、地址、用户…" aria-label="搜索主机"></form>
+    {{if .Writable}}<a class="button primary" href="/s/{{.Space.ID}}/hosts/new">新建主机</a>{{end}}
+  </div>
+</div>
+{{if not .Total}}
+  <div class="empty-state">
+    <p><b>这里还没有主机。</b></p>
+    {{if .Writable}}<p>在这里新建，或在 NextShell 的连接管理器里把主机复制到「{{.Space.Name}}」。</p>{{else}}<p>管理员把主机放进来之后，这里和 NextShell 里都会出现。</p>{{end}}
+  </div>
+{{else if not .Shown}}
+  <p class="empty-state">没有匹配「{{.Query}}」的主机。</p>
+{{end}}
+{{$space := .Space.ID}}
+{{range .Groups}}
+<section class="group">
+  <h2>{{if .ID}}<span class="ico folder" aria-hidden="true"></span>{{.Path}}{{else}}未归类{{end}} <span class="count">{{len .Hosts}}</span></h2>
+  <table class="hosts">
+    <colgroup><col class="c-name"><col class="c-addr"><col class="c-auth"><col class="c-when"><col class="c-act"></colgroup>
+    <thead><tr><th>名称</th><th>地址</th><th>认证</th><th>最后修改</th><th><span class="sr">连接</span></th></tr></thead>
+    <tbody>
+    {{range .Hosts}}
+    <tr>
+      <td><a href="/s/{{$space}}/hosts/{{.ID}}" class="hostname">{{.Name}}</a>{{if .Notes}}<div class="note">{{.Notes}}</div>{{end}}</td>
+      <td class="mono">{{if .User}}{{.User}}@{{end}}{{.Host}}{{if ne .Port 22}}:{{.Port}}{{end}}</td>
+      <td>{{authName .Auth}}{{if .CredentialName}} · {{.CredentialName}}{{else if .KeyName}} · {{.KeyName}}{{end}}</td>
+      <td class="muted">{{since .UpdatedAt}} · {{.UpdatedBy}}</td>
+      <td class="right"><button class="copy" type="button" data-copy="{{.SSH}}" title="复制 {{.SSH}}" aria-label="复制 ssh 命令">复制</button></td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}
+{{if .Writable}}
+<details class="folders">
+  <summary>目录（{{len .Folders}}）</summary>
+  <ul class="folder-list">
+  {{range .Folders}}
+    <li>
+      <form method="post" action="/s/{{$space}}/folders" class="inline">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
+        <span class="path muted">{{.Path}}</span>
+        <input name="name" value="{{.Name}}" aria-label="目录名" required maxlength="200">
+        <button>改名</button>
+      </form>
+      <form method="post" action="/s/{{$space}}/folders/{{.ID}}/delete" class="inline">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button class="danger" {{if .Used}}disabled title="里面还有主机或子目录"{{end}}>删除</button>
+      </form>
+    </li>
+  {{end}}
+  </ul>
+  <form method="post" action="/s/{{$space}}/folders" class="inline new-folder">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input name="name" placeholder="新目录名" required maxlength="200" aria-label="新目录名">
+    <select name="parent" aria-label="上级目录"><option value="">顶层</option>{{range .Folders}}<option value="{{.ID}}">{{.Path}}</option>{{end}}</select>
+    <button>新建目录</button>
+  </form>
+</details>
+{{end}}
+{{end}}{{template "bottom" .}}{{end}}

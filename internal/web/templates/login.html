@@ -1,0 +1,13 @@
+{{define "login"}}{{template "top" .}}
+<section class="login">
+  <img src="/static/icon.svg" alt="" width="44" height="44">
+  <h1>NextShell Panel</h1>
+  <p class="sub">团队共用的服务器清单</p>
+  <form method="post" action="/login" class="stack">
+    <input type="hidden" name="next" value="{{.Next}}">
+    <label>账号<input name="user" autocomplete="username" required autofocus value="{{index .Form "user"}}"></label>
+    <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary">登录</button>
+  </form>
+</section>
+{{template "bottom" .}}{{end}}

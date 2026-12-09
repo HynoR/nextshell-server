@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY,name TEXT NOT NULL,owner T
 CREATE TABLE IF NOT EXISTS viewers(space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,PRIMARY KEY(space,account));
 CREATE TABLE IF NOT EXISTS records(space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,kind TEXT NOT NULL,id TEXT NOT NULL,revision INTEGER NOT NULL,seq INTEGER NOT NULL,updated_at TEXT NOT NULL,updated_by TEXT NOT NULL,updated_by_name TEXT NOT NULL,deleted INTEGER NOT NULL DEFAULT 0,deleted_at TEXT NOT NULL DEFAULT '',body BLOB,PRIMARY KEY(space,kind,id));
 CREATE INDEX IF NOT EXISTS records_seq ON records(space,seq);
+CREATE TABLE IF NOT EXISTS web_sessions(verifier BLOB PRIMARY KEY,account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,csrf TEXT NOT NULL,expires_at TEXT NOT NULL);
 PRAGMA user_version=1;
 `
 
@@ -179,6 +180,9 @@ func (s *Store) SetPassword(name, password string) error {
 		return e
 	}
 	if _, e = tx.Exec("UPDATE devices SET revoked=1 WHERE account=(SELECT id FROM accounts WHERE name=?)", name); e != nil {
+		return e
+	}
+	if _, e = tx.Exec("DELETE FROM web_sessions WHERE account=(SELECT id FROM accounts WHERE name=?)", name); e != nil {
 		return e
 	}
 	return tx.Commit()
@@ -623,5 +627,93 @@ func (s *Store) Collect(before time.Time) error {
 	if _, e = tx.Exec("DELETE FROM records WHERE deleted=1 AND deleted_at<?", cut); e != nil {
 		return e
 	}
+	if _, e = tx.Exec("DELETE FROM web_sessions WHERE expires_at<?", stamp(s.Now())); e != nil {
+		return e
+	}
 	return tx.Commit()
+}
+
+// Live records, for the web panel.
+
+func (s *Store) record(space string, scan func(...any) error) (syncapi.Record, error) {
+	var r syncapi.Record
+	var box []byte
+	if e := scan(&r.Kind, &r.ID, &r.Revision, &r.UpdatedAt, &r.UpdatedBy.ID, &r.UpdatedBy.Name, &box); e != nil {
+		return r, e
+	}
+	b, e := s.unseal(space, r.Kind, r.ID, box)
+	r.Data, r.Secret = b.Data, b.Secret
+	return r, e
+}
+
+const recordCols = "kind,id,revision,updated_at,updated_by,updated_by_name,body"
+
+// Records returns the live (not deleted) records of space.
+func (s *Store) Records(space string) ([]syncapi.Record, error) {
+	rows, e := s.db.Query("SELECT "+recordCols+" FROM records WHERE space=? AND deleted=0 ORDER BY kind,id", space)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	var out []syncapi.Record
+	for rows.Next() {
+		r, e := s.record(space, rows.Scan)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Record returns one live record of space.
+func (s *Store) Record(space, kind, id string) (syncapi.Record, bool, error) {
+	r, e := s.record(space, s.db.QueryRow("SELECT "+recordCols+" FROM records WHERE space=? AND kind=? AND id=? AND deleted=0", space, kind, id).Scan)
+	if errors.Is(e, sql.ErrNoRows) {
+		return r, false, nil
+	}
+	return r, e == nil, e
+}
+
+// Web sessions: the browser holds a random token, the store its SHA-256.
+
+const SessionLife = 7 * 24 * time.Hour
+
+func (s *Store) CreateSession(account string) (token, csrf string, err error) {
+	raw, c := make([]byte, 32), make([]byte, 32)
+	rand.Read(raw)
+	rand.Read(c)
+	sum := sha256.Sum256(raw)
+	csrf = base64.RawURLEncoding.EncodeToString(c)
+	_, err = s.db.Exec("INSERT INTO web_sessions(verifier,account,csrf,expires_at) VALUES(?,?,?,?)", sum[:], account, csrf, stamp(s.Now().Add(SessionLife)))
+	return base64.RawURLEncoding.EncodeToString(raw), csrf, err
+}
+
+// Session finds the account a session token belongs to, and the session's CSRF token.
+func (s *Store) Session(token string) (a Account, csrf string, ok bool, err error) {
+	raw, e := base64.RawURLEncoding.DecodeString(token)
+	if e != nil || len(raw) != 32 {
+		return a, "", false, nil
+	}
+	sum := sha256.Sum256(raw)
+	err = s.db.QueryRow("SELECT a.id,a.name,a.role,w.csrf FROM web_sessions w JOIN accounts a ON a.id=w.account WHERE w.verifier=? AND w.expires_at>?", sum[:], stamp(s.Now())).
+		Scan(&a.ID, &a.Name, &a.Role, &csrf)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, "", false, nil
+	}
+	return a, csrf, err == nil, err
+}
+
+func (s *Store) DeleteSession(token string) {
+	if raw, e := base64.RawURLEncoding.DecodeString(token); e == nil {
+		sum := sha256.Sum256(raw)
+		s.db.Exec("DELETE FROM web_sessions WHERE verifier=?", sum[:])
+	}
+}
+
+// AdminCount is how many admins there are; the panel never takes the last one away.
+func (s *Store) AdminCount() (int, error) {
+	var n int
+	e := s.db.QueryRow("SELECT count(*) FROM accounts WHERE role=?", syncapi.RoleAdmin).Scan(&n)
+	return n, e
 }

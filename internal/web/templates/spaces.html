@@ -1,0 +1,22 @@
+{{define "spaces"}}{{template "top" .}}
+<div class="head"><div><h1>共享空间</h1><p class="sub">管理员都能看见并修改所有共享空间；员工只看得见你勾选的空间，并且只读。</p></div></div>
+<section class="card">
+  {{with .Data}}
+  <table class="plain">
+    <thead><tr><th>空间</th><th>主机</th><th>可见的员工</th><th></th></tr></thead>
+    <tbody>{{range .}}<tr>
+      <td><a href="/s/{{.ID}}">{{.Name}}</a></td><td>{{.Hosts}}</td><td>{{.Viewers}}</td>
+      <td class="right"><a href="/admin/spaces/{{.ID}}" class="button">设置</a></td>
+    </tr>{{end}}</tbody>
+  </table>
+  {{else}}<p class="muted">还没有共享空间。</p>{{end}}
+</section>
+<section class="card">
+  <h2>新建共享空间</h2>
+  <form method="post" action="/admin/spaces" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input name="name" required maxlength="200" placeholder="例如：生产环境" aria-label="空间名">
+    <button class="primary">新建</button>
+  </form>
+</section>
+{{template "bottom" .}}{{end}}
