@@ -207,3 +207,8 @@ input.confirm { width: 9.5rem; }
 .filters { margin-bottom: 1rem; }
 .picks td:first-child, .picks th:first-child { width: 2rem; }
 .plain-list { margin: 0; padding-left: 1.2rem; display: grid; gap: .35rem; color: var(--muted); }
+.commands { list-style: none; margin: 0; padding: 0; }
+.commands li { border-top: 1px solid var(--line); padding: .8rem 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: .4rem; scroll-margin-top: 5rem; }
+.commands li:first-child { border-top: 0; }
+.commands li:target { background: var(--accent-soft); margin: 0 -1.3rem; padding: .8rem 1.3rem; }
+pre.cmd { flex: 1; min-width: 0; margin: 0; white-space: pre-wrap; word-break: break-all; background: var(--soft); padding: .45rem .6rem; border-radius: 6px; font-size: .85rem; }

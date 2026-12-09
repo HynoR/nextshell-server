@@ -16,6 +16,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,6 +65,9 @@ func New(st *store.Store) *Server {
 	m.HandleFunc("POST /s/{space}/hosts/{id}/delete", s.auth(s.deleteHost))
 	m.HandleFunc("POST /s/{space}/folders", s.auth(s.saveFolder))
 	m.HandleFunc("POST /s/{space}/folders/{id}/delete", s.auth(s.deleteFolder))
+	m.HandleFunc("GET /s/{space}/commands", s.auth(s.commandsPage))
+	m.HandleFunc("POST /s/{space}/commands", s.auth(s.saveCommand))
+	m.HandleFunc("POST /s/{space}/commands/{id}/delete", s.auth(s.deleteCommand))
 	m.HandleFunc("GET /s/{space}/import", s.auth(s.importPage))
 	m.HandleFunc("POST /s/{space}/import", s.auth(s.previewImport))
 	m.HandleFunc("GET /s/{space}/import/{token}", s.auth(s.importPreviewPage))
@@ -1312,6 +1316,8 @@ func (s *Server) auditPage(w http.ResponseWriter, r *http.Request, v session) {
 	}
 	s.render(w, r, http.StatusOK, "audit", v, page{Title: "操作记录", Section: "log", Data: auditData{list, who, all}})
 }
+
+var placeholderRE = regexp.MustCompile(`\[#[A-Za-z0-9_]+\]`)
 
 var kindNames = map[string]string{"connection": "主机", "folder": "目录", "key": "密钥", "credential": "凭据", "proxy": "代理", "command": "命令"}
 

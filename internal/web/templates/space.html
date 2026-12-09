@@ -7,6 +7,7 @@
   <div class="actions">
     <form method="get" class="search" role="search"><input name="q" value="{{.Query}}" placeholder="搜索名称、地址、用户…" aria-label="搜索主机"></form>
     <a class="button" href="/s/{{.Space.ID}}/keys">密钥和凭据</a>
+    <a class="button" href="/s/{{.Space.ID}}/commands">命令</a>
     {{if .Writable}}<a class="button" href="/s/{{.Space.ID}}/batch">批量设置登录</a>
     <a class="button" href="/s/{{.Space.ID}}/import">从 FinalShell 导入</a>
     <a class="button primary" href="/s/{{.Space.ID}}/hosts/new">新建主机</a>{{end}}

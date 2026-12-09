@@ -1,0 +1,50 @@
+{{define "commands"}}{{template "top" .}}{{with .Data}}{{$sp := .Space.ID}}{{$w := .Writable}}
+<p class="crumb"><a href="/s/{{$sp}}">{{.Space.Name}}</a> /</p>
+<div class="head">
+  <div>
+    <h1>命令{{if .Space.Locked}} <span class="tag">只读</span>{{end}}</h1>
+    <p class="sub">团队共用的常用命令。NextShell 同步后可以一键发到终端；含 <code>[#名称]</code> 的是模板，发送时填写。</p>
+  </div>
+  <form method="get" class="search" role="search"><input name="q" value="{{.Query}}" placeholder="搜索命令…" aria-label="搜索命令"></form>
+</div>
+{{range .Groups}}
+<section class="card">
+  <h2>{{or .Name "未分组"}} <span class="count">{{len .Commands}}</span></h2>
+  <ul class="commands">
+  {{range .Commands}}
+    <li id="cmd-{{.ID}}">
+      <div class="key-head"><b>{{.Name}}</b>{{if .Template}} <span class="tag">模板</span>{{end}}{{if .NoEnter}} <span class="tag">不自动回车</span>{{end}}
+        <span class="muted">{{since .UpdatedAt}} · {{.UpdatedBy}}</span></div>
+      {{if .Description}}<p class="muted used">{{.Description}}</p>{{end}}
+      <div class="pub"><pre class="mono cmd">{{.Text}}</pre><button class="copy" type="button" data-copy="{{.Text}}">复制</button></div>
+      {{if $w}}<div class="inline">
+        <a class="button" href="/s/{{$sp}}/commands?edit={{.ID}}#cmd-form">编辑</a>
+        <form method="post" action="/s/{{$sp}}/commands/{{.ID}}/delete" class="inline" data-confirm="删除命令「{{.Name}}」？">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}"><button class="danger">删除</button>
+        </form>
+      </div>{{end}}
+    </li>
+  {{end}}
+  </ul>
+</section>
+{{else}}
+<p class="empty-state">{{if .Query}}没有匹配「{{.Query}}」的命令。{{else}}这个空间还没有命令。{{if $w}}在下面添加。{{end}}{{end}}</p>
+{{end}}
+{{if $w}}
+<form method="post" action="/s/{{$sp}}/commands" class="card form" id="cmd-form">
+  <h2>{{if .Edit.ID}}编辑「{{.Edit.Name}}」{{else}}新建命令{{end}}</h2>
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="id" value="{{.Edit.ID}}">
+  <input type="hidden" name="revision" value="{{.Edit.Revision}}">
+  <div class="grid">
+    <label class="wide">名称<input name="name" value="{{.Edit.Name}}" required maxlength="200" placeholder="例如 查看磁盘"></label>
+    <label class="wide">分组<input name="group" value="{{.Edit.Group}}" maxlength="200" placeholder="例如 排障"></label>
+    <label class="full">命令<textarea name="command" rows="4" required class="mono" spellcheck="false" placeholder="df -h">{{.Edit.Text}}</textarea>
+      <span class="hint">可以多行。用 <code>[#服务名]</code> 这样的占位符做成模板，NextShell 发送前会让你填写。</span></label>
+    <label class="full">说明<input name="description" value="{{.Edit.Description}}" maxlength="2000"></label>
+    <label class="check full"><input type="checkbox" name="enter" value="1"{{if not .Edit.NoEnter}} checked{{end}}> 发送后自动回车执行</label>
+  </div>
+  <div class="row"><button class="primary">保存</button>{{if .Edit.ID}}<a class="button" href="/s/{{$sp}}/commands">取消</a>{{end}}</div>
+</form>
+{{end}}
+{{end}}{{template "bottom" .}}{{end}}
