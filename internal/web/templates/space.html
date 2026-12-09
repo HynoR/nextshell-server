@@ -17,7 +17,7 @@
 {{else if not .Shown}}
   <p class="empty-state">没有匹配「{{.Query}}」的主机。</p>
 {{end}}
-{{$space := .Space.ID}}
+{{$space := .Space.ID}}{{$term := .Terminal}}
 {{range .Groups}}
 <section class="group">
   <h2>{{if .ID}}<span class="ico folder" aria-hidden="true"></span>{{.Path}}{{else}}未归类{{end}} <span class="count">{{len .Hosts}}</span></h2>
@@ -31,7 +31,7 @@
       <td class="mono">{{if .User}}{{.User}}@{{end}}{{.Host}}{{if ne .Port 22}}:{{.Port}}{{end}}</td>
       <td>{{authName .Auth}}{{if .CredentialName}} · {{.CredentialName}}{{else if .KeyName}} · {{.KeyName}}{{end}}</td>
       <td class="muted">{{since .UpdatedAt}} · {{.UpdatedBy}}</td>
-      <td class="right"><button class="copy" type="button" data-copy="{{.SSH}}" title="复制 {{.SSH}}" aria-label="复制 ssh 命令">复制</button></td>
+      <td class="right">{{if $term}}<a class="button term" href="/s/{{$space}}/hosts/{{.ID}}/terminal" target="_blank" rel="noopener" title="在新标签页打开网页终端">终端</a>{{end}}<button class="copy" type="button" data-copy="{{.SSH}}" title="复制 {{.SSH}}" aria-label="复制 ssh 命令">复制</button></td>
     </tr>
     {{end}}
     </tbody>

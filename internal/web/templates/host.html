@@ -10,7 +10,8 @@
 <div class="connect">
   <code class="mono" id="ssh">{{.SSH}}</code>
   <button class="copy" type="button" data-copy="{{.SSH}}">复制命令</button>
-  <span class="muted">或在 NextShell 里直接打开：同步后它就在「{{.Space.Name}}」下。</span>
+  {{if .Terminal}}<a class="button primary" href="/s/{{.Space.ID}}/hosts/{{.Host.ID}}/terminal" target="_blank" rel="noopener">打开网页终端</a>{{end}}
+  <span class="muted">{{if .Terminal}}也可以{{else}}{{.Why}} 可以{{end}}在 NextShell 里直接打开：同步后它就在「{{.Space.Name}}」下。</span>
 </div>
 {{end}}
 {{if .Writable}}
@@ -47,6 +48,10 @@
       <select name="credential"><option value="">不用凭据</option>{{$c := .Host.CredentialID}}{{range .Creds}}<option value="{{.ID}}"{{if eq .ID $c}} selected{{end}}>{{.Name}}</option>{{end}}</select>
       <span class="hint">选了凭据，用户和认证就以凭据为准。</span>
     </label>
+    <label class="wide">主机指纹
+      <input value="{{or .Host.Fingerprint "未记录"}}" readonly class="mono" aria-readonly="true">
+      {{if .Host.Fingerprint}}<span class="check"><input type="checkbox" name="clear_fingerprint" value="1"> 清除（主机重装或换了密钥时）</span>{{else}}<span class="hint">第一次从网页终端连接时确认并记录。</span>{{end}}
+    </label>
     <label class="full">备注<textarea name="notes" rows="3" maxlength="4000">{{.Host.Notes}}</textarea></label>
   </div>
   <div class="row">
@@ -66,6 +71,7 @@
   <dt>端口</dt><dd class="mono">{{.Host.Port}}</dd>
   <dt>用户</dt><dd class="mono">{{or .Host.User "—"}}</dd>
   <dt>认证</dt><dd>{{authName .Host.Auth}}{{if .Host.CredentialName}} · 凭据 {{.Host.CredentialName}}{{else if .Host.KeyName}} · 密钥 {{.Host.KeyName}}{{end}}{{if .Host.HasSecret}} · 已存密码{{end}}</dd>
+  <dt>主机指纹</dt><dd class="mono">{{or .Host.Fingerprint "未记录"}}</dd>
   {{if .Host.Notes}}<dt>备注</dt><dd class="pre">{{.Host.Notes}}</dd>{{end}}
 </dl>
 {{end}}

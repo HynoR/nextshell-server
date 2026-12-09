@@ -36,7 +36,8 @@ const usage = `nextshell-panel — NextShell 云 SSH 面板
 
 公共选项：--data <目录>（默认 ./data）  --master-key <文件>（或环境变量 NEXTSHELL_PANEL_MASTER_KEY）
 serve 选项：--listen <地址>（默认 127.0.0.1:8443）  --cert <文件> --key <文件>
-  不给证书时只能监听本机回环地址，由前面的反向代理负责 HTTPS。
+  不给证书时只能监听本机回环地址，由前面的反向代理负责 HTTPS（需转发 WebSocket）。
+  --terminal=false 关闭网页终端；--terminal-idle 30m 无输入多久后关闭会话。
 `
 
 func main() {
@@ -137,6 +138,8 @@ func serve(args []string) error {
 	listen := fs.String("listen", "127.0.0.1:8443", "")
 	cert := fs.String("cert", "", "")
 	key := fs.String("key", "", "")
+	term := fs.Bool("terminal", true, "")
+	idle := fs.Duration("terminal-idle", 30*time.Minute, "")
 	if _, e := parse(fs, args); e != nil {
 		return e
 	}
@@ -156,13 +159,15 @@ func serve(args []string) error {
 	}
 	mux := http.NewServeMux()
 	mux.Handle(syncapi.Prefix+"/", api.New(st, "nextshell-panel"))
-	mux.Handle("/", web.New(st))
+	ui := web.New(st)
+	ui.Terminal.Enabled, ui.Terminal.Idle = *term, *idle
+	mux.Handle("/", ui)
 	srv := &http.Server{
 		Addr:              *listen,
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       time.Minute,
-		WriteTimeout:      2 * time.Minute,
+		WriteTimeout:      2 * time.Minute, // a WebSocket connection is hijacked, which clears both
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    64 << 10,
 	}

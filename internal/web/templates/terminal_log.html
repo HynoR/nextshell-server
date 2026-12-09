@@ -1,0 +1,15 @@
+{{define "terminal_log"}}{{template "top" .}}
+<div class="head"><div><h1>终端记录</h1><p class="sub">谁在什么时候从网页终端连了哪台主机。只记录连接本身，不记录会话内容。最近 300 条。</p></div></div>
+<section class="card">
+  {{with .Data}}
+  <table class="plain">
+    <thead><tr><th>开始</th><th>账号</th><th>空间 / 主机</th><th>地址</th><th>来自</th><th>结束</th></tr></thead>
+    <tbody>{{range .}}<tr>
+      <td class="muted">{{since .StartedAt}}</td><td>{{.AccountName}}</td><td>{{.Space}} / <b>{{.Host}}</b></td>
+      <td class="mono">{{.Address}}</td><td class="mono muted">{{.Client}}</td>
+      <td>{{if .EndedAt}}{{.Result}}{{else}}<span class="tag live">进行中</span>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table>
+  {{else}}<p class="muted">还没有人用过网页终端。</p>{{end}}
+</section>
+{{template "bottom" .}}{{end}}

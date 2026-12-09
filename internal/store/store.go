@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY,name TEXT NOT NULL,owner T
 CREATE TABLE IF NOT EXISTS viewers(space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,PRIMARY KEY(space,account));
 CREATE TABLE IF NOT EXISTS records(space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,kind TEXT NOT NULL,id TEXT NOT NULL,revision INTEGER NOT NULL,seq INTEGER NOT NULL,updated_at TEXT NOT NULL,updated_by TEXT NOT NULL,updated_by_name TEXT NOT NULL,deleted INTEGER NOT NULL DEFAULT 0,deleted_at TEXT NOT NULL DEFAULT '',body BLOB,PRIMARY KEY(space,kind,id));
 CREATE INDEX IF NOT EXISTS records_seq ON records(space,seq);
+CREATE TABLE IF NOT EXISTS terminal_log(id TEXT PRIMARY KEY,account TEXT NOT NULL,account_name TEXT NOT NULL,started_at TEXT NOT NULL,ended_at TEXT NOT NULL DEFAULT '',body BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS terminal_log_started ON terminal_log(started_at);
 CREATE TABLE IF NOT EXISTS web_sessions(verifier BLOB PRIMARY KEY,account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,csrf TEXT NOT NULL,expires_at TEXT NOT NULL);
 PRAGMA user_version=1;
 `
@@ -716,4 +718,59 @@ func (s *Store) AdminCount() (int, error) {
 	var n int
 	e := s.db.QueryRow("SELECT count(*) FROM accounts WHERE role=?", syncapi.RoleAdmin).Scan(&n)
 	return n, e
+}
+
+// Terminal log: who opened a web terminal to which host, when, and how it ended. What the session
+// showed is not kept. Host names and addresses are record contents, so they are sealed here too.
+
+type TerminalEntry struct {
+	ID, Account, AccountName, StartedAt, EndedAt string
+	Space, Host, Address, Client, Result         string // sealed on disk
+}
+
+type terminalBody struct{ Space, Host, Address, Client, Result string }
+
+func (s *Store) putTerminal(e TerminalEntry) error {
+	plain, _ := json.Marshal(terminalBody{e.Space, e.Host, e.Address, e.Client, e.Result})
+	_, err := s.db.Exec(`INSERT INTO terminal_log(id,account,account_name,started_at,ended_at,body) VALUES(?,?,?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET ended_at=excluded.ended_at,body=excluded.body`,
+		e.ID, e.Account, e.AccountName, e.StartedAt, e.EndedAt, s.seal.seal(plain, "nextshell-panel:terminal:"+e.ID))
+	return err
+}
+
+// TerminalStarted records a session being opened and returns its entry, for TerminalEnded.
+func (s *Store) TerminalStarted(e TerminalEntry) (TerminalEntry, error) {
+	e.ID, e.StartedAt = newID(), stamp(s.Now())
+	return e, s.putTerminal(e)
+}
+
+func (s *Store) TerminalEnded(e TerminalEntry, result string) error {
+	e.EndedAt, e.Result = stamp(s.Now()), result
+	return s.putTerminal(e)
+}
+
+// TerminalLog returns the latest entries, newest first.
+func (s *Store) TerminalLog(limit int) ([]TerminalEntry, error) {
+	rows, e := s.db.Query("SELECT id,account,account_name,started_at,ended_at,body FROM terminal_log ORDER BY started_at DESC LIMIT ?", limit)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	var out []TerminalEntry
+	for rows.Next() {
+		var t TerminalEntry
+		var box []byte
+		if e = rows.Scan(&t.ID, &t.Account, &t.AccountName, &t.StartedAt, &t.EndedAt, &box); e != nil {
+			return nil, e
+		}
+		plain, e := s.seal.open(box, "nextshell-panel:terminal:"+t.ID)
+		if e != nil {
+			return nil, e
+		}
+		var b terminalBody
+		json.Unmarshal(plain, &b)
+		t.Space, t.Host, t.Address, t.Client, t.Result = b.Space, b.Host, b.Address, b.Client, b.Result
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }

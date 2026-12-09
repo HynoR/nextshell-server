@@ -40,10 +40,13 @@ type Server struct {
 	mu       sync.Mutex
 	failures map[string][]time.Time
 	flashKey []byte // signs the notice a redirect carries, so a link cannot put words on a page
+
+	Terminal TerminalConfig
+	terms    terminals
 }
 
 func New(st *store.Store) *Server {
-	s := &Server{Store: st, failures: map[string][]time.Time{}, flashKey: make([]byte, 32)}
+	s := &Server{Store: st, failures: map[string][]time.Time{}, flashKey: make([]byte, 32), Terminal: defaultTerminal(), terms: terminals{open: map[string]int{}}}
 	rand.Read(s.flashKey)
 	s.tpl = template.Must(template.New("").Funcs(funcs).ParseFS(files, "templates/*.html"))
 	m := http.NewServeMux()
@@ -59,6 +62,10 @@ func New(st *store.Store) *Server {
 	m.HandleFunc("POST /s/{space}/hosts/{id}/delete", s.auth(s.deleteHost))
 	m.HandleFunc("POST /s/{space}/folders", s.auth(s.saveFolder))
 	m.HandleFunc("POST /s/{space}/folders/{id}/delete", s.auth(s.deleteFolder))
+	m.HandleFunc("GET /s/{space}/hosts/{id}/terminal", s.auth(s.terminalPage))
+	m.HandleFunc("GET /s/{space}/hosts/{id}/terminal/ws", s.auth(s.terminalSocket))
+	m.HandleFunc("POST /s/{space}/hosts/{id}/trust", s.auth(s.trustHost))
+	m.HandleFunc("GET /admin/terminal", s.admin(s.terminalLogPage))
 	m.HandleFunc("GET /me", s.auth(s.mePage))
 	m.HandleFunc("POST /me/password", s.auth(s.myPassword))
 	m.HandleFunc("POST /me/devices/{id}/revoke", s.auth(s.revokeDevice))
@@ -148,12 +155,16 @@ func (s *Server) auth(h handler) http.HandlerFunc {
 			}
 			return
 		}
-		if r.Method == http.MethodPost && subtle.ConstantTimeCompare([]byte(r.PostFormValue("csrf")), []byte(v.CSRF)) != 1 {
+		if r.Method == http.MethodPost && !constantEq(r.PostFormValue("csrf"), v.CSRF) {
 			http.Error(w, "表单已过期，请刷新页面后重试", http.StatusForbidden)
 			return
 		}
 		h(w, r, v)
 	}
+}
+
+func constantEq(a, b string) bool {
+	return b != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
 func (s *Server) admin(h handler) http.HandlerFunc {
@@ -445,7 +456,8 @@ type host struct {
 	UpdatedAt, UpdatedBy                                             string
 	HasSecret                                                        bool
 	KeyName, CredentialName                                          string
-	SSH                                                              string
+	SSH, Fingerprint                                                 string
+	Terminal                                                         bool // the viewer may open a web terminal to it
 }
 
 type folder struct {
@@ -499,7 +511,8 @@ func (s *Server) contents(space string) (*contents, error) {
 			json.Unmarshal(m["port"], &port)
 			c.hosts = append(c.hosts, host{ID: r.ID, Name: name, Host: str(m, "host"), User: str(m, "user"), Auth: str(m, "auth"),
 				FolderID: str(m, "folderId"), KeyID: str(m, "keyId"), CredentialID: str(m, "credentialId"), Notes: str(m, "notes"),
-				Port: port, Revision: r.Revision, UpdatedAt: r.UpdatedAt, UpdatedBy: r.UpdatedBy.Name, HasSecret: r.Secret != nil && *r.Secret != ""})
+				Port: port, Revision: r.Revision, UpdatedAt: r.UpdatedAt, UpdatedBy: r.UpdatedBy.Name, HasSecret: r.Secret != nil && *r.Secret != "",
+				Fingerprint: str(m, "fingerprint")})
 		}
 	}
 	for i := range c.hosts {
@@ -549,6 +562,7 @@ type spaceData struct {
 	Folders       []*folder
 	Total, Shown  int
 	IsSharedSpace bool
+	Terminal      bool
 }
 
 func match(h host, q string) bool {
@@ -577,6 +591,7 @@ func (s *Server) spacePage(w http.ResponseWriter, r *http.Request, v session) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	d := spaceData{Space: navSpace{ID: sp.ID, Name: spaceName(sp), Personal: sp.Owner != "", Locked: !writable(v, sp)},
 		Writable: writable(v, sp), Query: q, Total: len(c.hosts), IsSharedSpace: sp.Owner == ""}
+	d.Terminal, _ = s.terminalAllowed(v, sp)
 	d.Folders = c.sortedFolders()
 	loose := &folder{}
 	groups := map[string]*folder{}
@@ -618,6 +633,8 @@ type hostData struct {
 	Keys     []option
 	Creds    []option
 	SSH      string
+	Terminal bool
+	Why      string // why there is no web terminal, when there is none
 }
 
 func sshCommand(h host) string {
@@ -674,6 +691,7 @@ func (s *Server) showHost(w http.ResponseWriter, r *http.Request, v session, sp 
 		d.Host = *form
 	}
 	d.SSH = sshCommand(d.Host)
+	d.Terminal, d.Why = s.terminalAllowed(v, sp)
 	title := d.Host.Name
 	if d.New {
 		title = "新建主机"
@@ -785,6 +803,9 @@ func (s *Server) saveHost(w http.ResponseWriter, r *http.Request, v session) {
 	opt("keyId", h.KeyID)
 	opt("credentialId", h.CredentialID)
 	opt("notes", h.Notes)
+	if f.Get("clear_fingerprint") == "1" {
+		delete(data, "fingerprint")
+	}
 	if pw := f.Get("password"); pw != "" {
 		secret = &pw
 	} else if f.Get("clear_password") == "1" {
