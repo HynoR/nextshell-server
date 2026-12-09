@@ -1,0 +1,292 @@
+// Command nextshell-panel is the self-hosted NextShell cloud SSH panel. For now it serves Sync API v1
+// and manages accounts from the command line; the web panel comes later.
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/term"
+	"nextshell.dev/panel/internal/api"
+	"nextshell.dev/panel/internal/store"
+	"nextshell.dev/v2/syncapi"
+)
+
+const usage = `nextshell-panel — NextShell 云 SSH 面板
+
+  nextshell-panel keygen <主密钥文件>              生成主密钥（放在数据目录之外，丢了数据就打不开）
+  nextshell-panel serve  [选项]                     启动服务
+  nextshell-panel user add <账号> [--role member]   新建账号，密码从标准输入读
+  nextshell-panel user passwd <账号>                改密码（该账号所有设备随之退出）
+  nextshell-panel user role <账号> <admin|member>   改角色
+  nextshell-panel user list
+
+公共选项：--data <目录>（默认 ./data）  --master-key <文件>（或环境变量 NEXTSHELL_PANEL_MASTER_KEY）
+serve 选项：--listen <地址>（默认 127.0.0.1:8443）  --cert <文件> --key <文件>
+  不给证书时只能监听本机回环地址，由前面的反向代理负责 HTTPS。
+`
+
+func main() {
+	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
+	log.SetPrefix("nextshell-panel: ")
+	if e := run(os.Args[1:]); e != nil {
+		fmt.Fprintln(os.Stderr, "错误：", e)
+		os.Exit(1)
+	}
+}
+
+type common struct{ data, key *string }
+
+func flags(name string) (*flag.FlagSet, common) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	return fs, common{
+		data: fs.String("data", "data", ""),
+		key:  fs.String("master-key", os.Getenv("NEXTSHELL_PANEL_MASTER_KEY"), ""),
+	}
+}
+
+func (c common) open() (*store.Store, error) {
+	k, e := store.LoadKey(*c.key, *c.data)
+	if e != nil {
+		return nil, e
+	}
+	return store.Open(filepath.Join(*c.data, "panel.db"), k)
+}
+
+// parse lets flags follow positional arguments, as in `user add alice --role admin`.
+func parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	var pos []string
+	for {
+		if e := fs.Parse(args); e != nil {
+			return nil, e
+		}
+		if fs.NArg() == 0 {
+			return pos, nil
+		}
+		pos = append(pos, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		fmt.Fprint(os.Stderr, usage)
+		return errors.New("缺少子命令")
+	}
+	switch args[0] {
+	case "keygen":
+		return keygen(args[1:])
+	case "serve":
+		return serve(args[1:])
+	case "user":
+		return user(args[1:])
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+		return nil
+	}
+	return fmt.Errorf("未知子命令 %q", args[0])
+}
+
+func keygen(args []string) error {
+	if len(args) != 1 {
+		return errors.New("用法：nextshell-panel keygen <主密钥文件>")
+	}
+	f, e := os.OpenFile(args[0], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if e != nil {
+		return fmt.Errorf("%w（不会覆盖已有的主密钥）", e)
+	}
+	if _, e = f.WriteString(store.NewKey() + "\n"); e != nil {
+		f.Close()
+		return e
+	}
+	if e = f.Close(); e != nil {
+		return e
+	}
+	fmt.Fprintf(os.Stderr, "已生成 %s。请另行备份：丢了它，数据目录里的记录就无法解开。\n", args[0])
+	return nil
+}
+
+func loopback(addr string) bool {
+	host, _, e := net.SplitHostPort(addr)
+	if e != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func serve(args []string) error {
+	fs, c := flags("serve")
+	listen := fs.String("listen", "127.0.0.1:8443", "")
+	cert := fs.String("cert", "", "")
+	key := fs.String("key", "", "")
+	if _, e := parse(fs, args); e != nil {
+		return e
+	}
+	if (*cert == "") != (*key == "") {
+		return errors.New("--cert 和 --key 要一起给")
+	}
+	if *cert == "" && !loopback(*listen) {
+		return errors.New("没有证书时只能监听回环地址（如 127.0.0.1:8443），由反向代理提供 HTTPS；否则请给 --cert/--key")
+	}
+	st, e := c.open()
+	if e != nil {
+		return e
+	}
+	defer st.Close()
+	if list, _ := st.Accounts(); len(list) == 0 {
+		log.Print("还没有账号：先用 `nextshell-panel user add <账号> --role admin` 建一个管理员")
+	}
+	mux := http.NewServeMux()
+	mux.Handle(syncapi.Prefix+"/", api.New(st, "nextshell-panel"))
+	srv := &http.Server{
+		Addr:              *listen,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       time.Minute,
+		WriteTimeout:      2 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go collect(ctx, st)
+	go func() {
+		<-ctx.Done()
+		shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		srv.Shutdown(shut)
+	}()
+	scheme := "http"
+	if *cert != "" {
+		scheme = "https"
+	}
+	log.Printf("Sync API v1 在 %s://%s%s", scheme, *listen, syncapi.Prefix)
+	if *cert != "" {
+		e = srv.ListenAndServeTLS(*cert, *key)
+	} else {
+		e = srv.ListenAndServe()
+	}
+	if errors.Is(e, http.ErrServerClosed) {
+		return nil
+	}
+	return e
+}
+
+// collect drops tombstones past the protocol's retention, once at start and then daily.
+func collect(ctx context.Context, st *store.Store) {
+	t := time.NewTicker(24 * time.Hour)
+	defer t.Stop()
+	for {
+		if e := st.Collect(st.Now().AddDate(0, 0, -syncapi.TombstoneDays)); e != nil {
+			log.Printf("清理删除记录：%v", e)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func readPassword(prompt string) (string, error) {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprint(os.Stderr, prompt)
+		a, e := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		if e != nil {
+			return "", e
+		}
+		fmt.Fprint(os.Stderr, "再输一次：")
+		b, e := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		if e != nil {
+			return "", e
+		}
+		if string(a) != string(b) {
+			return "", errors.New("两次输入不一致")
+		}
+		return string(a), nil
+	}
+	line, e := bufio.NewReader(os.Stdin).ReadString('\n')
+	if e != nil && line == "" {
+		return "", errors.New("从标准输入读不到密码")
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
+func user(args []string) error {
+	if len(args) == 0 {
+		return errors.New("用法：nextshell-panel user <add|passwd|role|list> …")
+	}
+	fs, c := flags("user " + args[0])
+	role := fs.String("role", syncapi.RoleMember, "")
+	pos, e := parse(fs, args[1:])
+	if e != nil {
+		return e
+	}
+	need := map[string]int{"add": 1, "passwd": 1, "role": 2, "list": 0}
+	n, ok := need[args[0]]
+	if !ok {
+		return fmt.Errorf("未知命令 user %s", args[0])
+	}
+	if len(pos) != n {
+		return fmt.Errorf("user %s 需要 %d 个参数", args[0], n)
+	}
+	st, e := c.open()
+	if e != nil {
+		return e
+	}
+	defer st.Close()
+	switch args[0] {
+	case "add":
+		pw, e := readPassword("密码：")
+		if e != nil {
+			return e
+		}
+		a, e := st.AddAccount(pos[0], pw, *role)
+		if e != nil {
+			return e
+		}
+		fmt.Printf("已新建 %s（%s）\n", a.Name, a.Role)
+	case "passwd":
+		pw, e := readPassword("新密码：")
+		if e != nil {
+			return e
+		}
+		if e = st.SetPassword(pos[0], pw); e != nil {
+			return e
+		}
+		fmt.Printf("已修改 %s 的密码，它的设备都已退出登录\n", pos[0])
+	case "role":
+		if e = st.SetRole(pos[0], pos[1]); e != nil {
+			return e
+		}
+		fmt.Printf("%s 现在是 %s\n", pos[0], pos[1])
+	case "list":
+		list, e := st.Accounts()
+		if e != nil {
+			return e
+		}
+		for _, a := range list {
+			fmt.Printf("%-24s %s\n", a.Name, a.Role)
+		}
+	}
+	return nil
+}
