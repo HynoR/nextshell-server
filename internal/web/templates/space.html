@@ -7,9 +7,12 @@
   <div class="actions">
     <form method="get" class="search" role="search"><input name="q" value="{{.Query}}" placeholder="搜索名称、地址、用户…" aria-label="搜索主机"></form>
     <a class="button" href="/s/{{.Space.ID}}/keys">密钥和凭据</a>
-    {{if .Writable}}<a class="button primary" href="/s/{{.Space.ID}}/hosts/new">新建主机</a>{{end}}
+    {{if .Writable}}<a class="button" href="/s/{{.Space.ID}}/batch">批量设置登录</a>
+    <a class="button" href="/s/{{.Space.ID}}/import">从 FinalShell 导入</a>
+    <a class="button primary" href="/s/{{.Space.ID}}/hosts/new">新建主机</a>{{end}}
   </div>
 </div>
+{{if .Lacking}}<div class="banner"><span><b>{{.Lacking}}</b> 台主机还缺密钥或密码，不能直接登录{{if .LackingKeys}}（其中 {{.LackingKeys}} 台缺密钥）{{end}}。</span>{{if .Writable}}<a class="button primary" href="/s/{{.Space.ID}}/batch?need=1">一次设置登录方式</a>{{end}}</div>{{end}}
 {{if not .Total}}
   <div class="empty-state">
     <p><b>这里还没有主机。</b></p>
@@ -28,7 +31,7 @@
     <tbody>
     {{range .Hosts}}
     <tr>
-      <td><a href="/s/{{$space}}/hosts/{{.ID}}" class="hostname">{{.Name}}</a>{{if .Notes}}<div class="note">{{.Notes}}</div>{{end}}</td>
+      <td><a href="/s/{{$space}}/hosts/{{.ID}}" class="hostname">{{.Name}}</a>{{if eq .Lacks "key"}} <span class="tag warn" title="要用密钥登录，还没有选密钥">缺密钥</span>{{else if eq .Lacks "password"}} <span class="tag" title="没有存密码：NextShell 连接时会问，网页终端连不上">未存密码</span>{{end}}{{if .Notes}}<div class="note">{{.Notes}}</div>{{end}}</td>
       <td class="mono">{{if .User}}{{.User}}@{{end}}{{.Host}}{{if ne .Port 22}}:{{.Port}}{{end}}</td>
       <td>{{authName .Auth}}{{if .CredentialName}} · {{.CredentialName}}{{else if .KeyName}} · {{.KeyName}}{{end}}</td>
       <td class="muted">{{since .UpdatedAt}} · {{.UpdatedBy}}</td>

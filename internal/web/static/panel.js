@@ -24,3 +24,10 @@ document.querySelectorAll("[data-auth]").forEach((sel) => {
   syncAuth(sel);
   sel.addEventListener("change", () => syncAuth(sel));
 });
+// A folder upload: some browsers send only each file's name, so send the paths beside the files, in order.
+document.querySelectorAll("[data-folder]").forEach((input) => {
+  input.addEventListener("change", () => {
+    const out = input.form.querySelector("[data-paths]");
+    if (out) out.value = Array.from(input.files, (f) => f.webkitRelativePath || f.name).join("\n");
+  });
+});

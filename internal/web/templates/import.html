@@ -1,0 +1,31 @@
+{{define "import"}}{{template "top" .}}{{with .Data}}{{$sp := .Space.ID}}
+<p class="crumb"><a href="/s/{{$sp}}">{{.Space.Name}}</a> /</p>
+<div class="head"><div>
+  <h1>从 FinalShell 导入</h1>
+  <p class="sub">把整个团队的 FinalShell 连接搬进「{{.Space.Name}}」：主机、目录结构和保存的密码一起过来，大家的 NextShell 同步后就有。</p>
+</div></div>
+<form method="post" action="/s/{{$sp}}/import" enctype="multipart/form-data" class="card form">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="paths" value="" data-paths>
+  <div class="stack">
+    <label>FinalShell 的 conn 文件夹
+      <input type="file" name="folder" webkitdirectory multiple data-folder>
+      <span class="hint">在 FinalShell 的配置目录里：macOS 一般是 <code>~/Library/FinalShell/conn</code>（选择框里按 ⌘⇧G 输入路径），Windows 一般在 FinalShell 安装目录下的 <code>conn</code>。选整个配置目录也行，只会读其中的 conn。</span>
+    </label>
+    <label>或者：zip 压缩包 / 单个连接文件
+      <input type="file" name="files" multiple accept=".zip,.json">
+      <span class="hint">把 conn 文件夹压缩成 zip 再上传，或直接选若干个 <code>*_connect_config.json</code>。</span>
+    </label>
+  </div>
+  <div class="row"><button class="primary">上传并预览</button><a class="button" href="/s/{{$sp}}">取消</a></div>
+</form>
+<section class="card">
+  <h2>会怎样导入</h2>
+  <ul class="plain-list">
+    <li>先预览：有多少台、哪些带密码、哪些缺密钥、哪些在空间里已经有了。确认后才写入。</li>
+    <li>FinalShell 保存的密码会解出来，和其他密码一样加密存放，网页上不显示。</li>
+    <li>FinalShell 的私钥不在连接文件里：用密钥登录的主机导入后标为「缺密钥」，导入完成后可以一次给它们选好凭据或密钥。</li>
+    <li>上传的文件只在内存里处理，不写到服务器磁盘；预览 30 分钟内有效。</li>
+  </ul>
+</section>
+{{end}}{{template "bottom" .}}{{end}}

@@ -1,0 +1,79 @@
+{{define "batch"}}{{template "top" .}}{{with .Data}}{{$sp := .Space.ID}}{{$f := .Form}}
+<p class="crumb"><a href="/s/{{$sp}}">{{.Space.Name}}</a> /</p>
+<div class="head"><div>
+  <h1>批量设置登录</h1>
+  <p class="sub">给勾选的主机统一设置凭据、密钥或密码。从 FinalShell 导入后，用它一次把缺密钥、缺密码的主机都设好。</p>
+</div></div>
+
+<form method="get" class="inline wrap filters" role="search">
+  <select name="folder" aria-label="目录"><option value="">全部目录</option>{{$cur := .Folder}}{{range .Folders}}<option value="{{.ID}}"{{if eq .ID $cur}} selected{{end}}>{{.Path}}（含子目录）</option>{{end}}</select>
+  <label class="check"><input type="checkbox" name="need" value="1"{{if .Need}} checked{{end}}> 只看缺密钥或密码的</label>
+  <input name="q" value="{{.Query}}" placeholder="名称、地址、用户…" aria-label="搜索">
+  <button>筛选</button>
+</form>
+
+<form method="post" action="/s/{{$sp}}/batch" class="batch">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="folder" value="{{.Folder}}"><input type="hidden" name="need" value="{{.Need}}"><input type="hidden" name="q" value="{{.Query}}">
+  <section class="card">
+    <h2>主机 <span class="count">{{len .Hosts}}</span></h2>
+    {{if .Hosts}}
+    <table class="plain picks">
+      <thead><tr><th><span class="sr">选择</span></th><th>名称</th><th>地址</th><th>目录</th><th>现在</th></tr></thead>
+      <tbody>{{range .Hosts}}<tr>
+        <td><input type="checkbox" name="host" value="{{.ID}}"{{if .Checked}} checked{{end}} aria-label="选择 {{.Name}}"></td>
+        <td><b>{{.Name}}</b>{{if eq .Lacks "key"}} <span class="tag warn">缺密钥</span>{{else if eq .Lacks "password"}} <span class="tag">未存密码</span>{{end}}</td>
+        <td class="mono">{{if .User}}{{.User}}@{{end}}{{.Host}}{{if ne .Port 22}}:{{.Port}}{{end}}</td>
+        <td class="muted">{{or .Folder "未归类"}}</td>
+        <td class="muted">{{.Login}}{{if .ProxyName}} · 代理 {{.ProxyName}}{{end}}</td>
+      </tr>{{end}}</tbody>
+    </table>
+    {{else}}<p class="muted">没有符合条件的主机。</p>{{end}}
+  </section>
+
+  {{if .Hosts}}
+  <section class="card form">
+    <h2>改成</h2>
+    <div class="grid">
+      <label class="wide">登录方式
+        <select name="mode" data-auth>
+          {{$m := "credential"}}{{if $f}}{{$m = $f.Get "mode"}}{{else if not .Creds}}{{$m = "newcred"}}{{end}}
+          <option value="credential"{{if eq $m "credential"}} selected{{end}}>使用已有凭据</option>
+          <option value="newcred"{{if eq $m "newcred"}} selected{{end}}>新建一个凭据并使用</option>
+          <option value="key"{{if eq $m "key"}} selected{{end}}>用密钥登录</option>
+          <option value="password"{{if eq $m "password"}} selected{{end}}>用密码登录</option>
+          <option value="keep"{{if eq $m "keep"}} selected{{end}}>登录方式不变（只改代理）</option>
+        </select>
+        <span class="hint">凭据是一组用户名和登录方式：以后改一次，用它的主机都跟着变。推荐。</span>
+      </label>
+      <label class="wide">代理
+        <select name="proxy"><option value="keep">保持不变</option><option value="">直连</option>{{range .Proxies}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+      </label>
+
+      <label class="wide" data-for="credential">凭据
+        <select name="credential">{{range .Creds}}<option value="{{.ID}}">{{.Name}}</option>{{else}}<option value="">还没有凭据</option>{{end}}</select>
+      </label>
+
+      <label class="wide" data-for="newcred">凭据名称<input name="cred_name" maxlength="200" placeholder="例如 生产-root"{{if $f}} value="{{$f.Get "cred_name"}}"{{end}}></label>
+      <label data-for="newcred">用户<input name="cred_user" class="mono" spellcheck="false" placeholder="root"{{if $f}} value="{{$f.Get "cred_user"}}"{{end}}></label>
+      <label data-for="newcred">用
+        <select name="cred_auth"><option value="password">密码</option><option value="key"{{if and $f (eq ($f.Get "cred_auth") "key")}} selected{{end}}>密钥</option></select>
+      </label>
+      <label class="wide" data-for="newcred">密码（用密码时）<input name="cred_password" type="password" autocomplete="new-password"></label>
+      <label class="wide" data-for="newcred">密钥（用密钥时）
+        <select name="cred_key"><option value="">—</option>{{range .Keys}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+      </label>
+
+      <label class="wide" data-for="key">密钥
+        <select name="key"><option value="">—</option>{{range .Keys}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        {{if not .Keys}}<span class="hint">这个空间还没有密钥：先去<a href="/s/{{$sp}}/keys">密钥和凭据</a>添加。</span>{{end}}
+      </label>
+      <label class="wide" data-for="password">密码<input name="password" type="password" autocomplete="new-password"></label>
+      <label class="wide" data-for="key password">用户（留空则各主机不变）<input name="user" class="mono" spellcheck="false"{{if $f}} value="{{$f.Get "user"}}"{{end}}></label>
+    </div>
+    <p class="hint">密码保存后不再显示。每台主机按自己的版本保存：在这期间被别人改过的主机不会被覆盖，会告诉你是哪几台。</p>
+    <div class="row"><button class="primary">应用到勾选的主机</button><a class="button" href="/s/{{$sp}}">取消</a></div>
+  </section>
+  {{end}}
+</form>
+{{end}}{{template "bottom" .}}{{end}}

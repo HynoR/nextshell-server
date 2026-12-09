@@ -11,6 +11,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"log"
 	"net/http"
@@ -43,6 +44,7 @@ type Server struct {
 
 	Terminal TerminalConfig
 	terms    terminals
+	imports  imports
 }
 
 func New(st *store.Store) *Server {
@@ -62,11 +64,19 @@ func New(st *store.Store) *Server {
 	m.HandleFunc("POST /s/{space}/hosts/{id}/delete", s.auth(s.deleteHost))
 	m.HandleFunc("POST /s/{space}/folders", s.auth(s.saveFolder))
 	m.HandleFunc("POST /s/{space}/folders/{id}/delete", s.auth(s.deleteFolder))
+	m.HandleFunc("GET /s/{space}/import", s.auth(s.importPage))
+	m.HandleFunc("POST /s/{space}/import", s.auth(s.previewImport))
+	m.HandleFunc("GET /s/{space}/import/{token}", s.auth(s.importPreviewPage))
+	m.HandleFunc("POST /s/{space}/import/{token}", s.auth(s.commitImport))
+	m.HandleFunc("GET /s/{space}/batch", s.auth(s.batchPage))
+	m.HandleFunc("POST /s/{space}/batch", s.auth(s.applyBatch))
 	m.HandleFunc("GET /s/{space}/keys", s.auth(s.keysPage))
 	m.HandleFunc("POST /s/{space}/keys", s.auth(s.addKey))
 	m.HandleFunc("POST /s/{space}/keys/{id}", s.auth(s.renameKey))
 	m.HandleFunc("POST /s/{space}/keys/{id}/delete", s.auth(s.deleteKeyOrCredential("key")))
 	m.HandleFunc("POST /s/{space}/credentials", s.auth(s.saveCredential))
+	m.HandleFunc("POST /s/{space}/proxies", s.auth(s.saveProxy))
+	m.HandleFunc("POST /s/{space}/proxies/{id}/delete", s.auth(s.deleteKeyOrCredential("proxy")))
 	m.HandleFunc("POST /s/{space}/credentials/{id}/delete", s.auth(s.deleteKeyOrCredential("credential")))
 	m.HandleFunc("GET /s/{space}/hosts/{id}/terminal", s.auth(s.terminalPage))
 	m.HandleFunc("GET /s/{space}/hosts/{id}/terminal/ws", s.auth(s.terminalSocket))
@@ -104,7 +114,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cross-origin request refused", http.StatusForbidden)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if isImportUpload(r) {
+		// Held in memory whole (maxMemory above the body limit), so no upload part lands in a temp file.
+		// A folder comes as one part per file: the command raises Go's 1000-part limit (multipartmaxparts).
+		r.Body = http.MaxBytesReader(w, r.Body, importBodyLimit)
+		if e := r.ParseMultipartForm(2 * importBodyLimit); e != nil {
+			http.Error(w, fmt.Sprintf("上传失败（超过 %d MB？）：只选 FinalShell 的 conn 文件夹，或把它压缩成 zip", importBodyLimit>>20), http.StatusRequestEntityTooLarge)
+			return
+		}
+	} else {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	}
 	s.mux.ServeHTTP(w, r)
 }
 
@@ -476,6 +496,8 @@ type host struct {
 	KeyName, CredentialName                                          string
 	SSH, Fingerprint                                                 string
 	Terminal                                                         bool // the viewer may open a web terminal to it
+	ProxyID, ProxyName                                               string
+	Lacks                                                            string // what it needs to log in: "key", "password", or ""
 }
 
 type folder struct {
@@ -492,6 +514,7 @@ type contents struct {
 	hosts       []host
 	folders     map[string]*folder
 	keys, creds []option
+	proxies     []option
 	raw         map[string]map[string]json.RawMessage // kind:id → data
 	recs        map[string]syncapi.Record
 }
@@ -524,19 +547,22 @@ func (s *Server) contents(space string) (*contents, error) {
 			c.keys = append(c.keys, option{r.ID, name})
 		case "credential":
 			c.creds = append(c.creds, option{r.ID, name})
+		case "proxy":
+			c.proxies = append(c.proxies, option{r.ID, name})
 		case "connection":
 			var port int
 			json.Unmarshal(m["port"], &port)
 			c.hosts = append(c.hosts, host{ID: r.ID, Name: name, Host: str(m, "host"), User: str(m, "user"), Auth: str(m, "auth"),
 				FolderID: str(m, "folderId"), KeyID: str(m, "keyId"), CredentialID: str(m, "credentialId"), Notes: str(m, "notes"),
 				Port: port, Revision: r.Revision, UpdatedAt: r.UpdatedAt, UpdatedBy: r.UpdatedBy.Name, HasSecret: r.Secret != nil && *r.Secret != "",
-				Fingerprint: str(m, "fingerprint")})
+				Fingerprint: str(m, "fingerprint"), ProxyID: str(m, "proxyId")})
 		}
 	}
 	for i := range c.hosts {
 		h := &c.hosts[i]
 		h.SSH = sshCommand(*h)
-		h.KeyName, h.CredentialName = names["key:"+h.KeyID], names["credential:"+h.CredentialID]
+		h.KeyName, h.CredentialName, h.ProxyName = names["key:"+h.KeyID], names["credential:"+h.CredentialID], names["proxy:"+h.ProxyID]
+		h.Lacks = c.lacks(*h)
 		if f := c.folders[h.FolderID]; f != nil {
 			f.Used = true
 		}
@@ -550,6 +576,7 @@ func (s *Server) contents(space string) (*contents, error) {
 	sort.Slice(c.hosts, func(i, j int) bool { return strings.ToLower(c.hosts[i].Name) < strings.ToLower(c.hosts[j].Name) })
 	sort.Slice(c.keys, func(i, j int) bool { return c.keys[i].Name < c.keys[j].Name })
 	sort.Slice(c.creds, func(i, j int) bool { return c.creds[i].Name < c.creds[j].Name })
+	sort.Slice(c.proxies, func(i, j int) bool { return c.proxies[i].Name < c.proxies[j].Name })
 	return c, nil
 }
 
@@ -581,6 +608,8 @@ type spaceData struct {
 	Total, Shown  int
 	IsSharedSpace bool
 	Terminal      bool
+	Lacking       int // hosts that cannot log in without someone typing a password, or with no key
+	LackingKeys   int
 }
 
 func match(h host, q string) bool {
@@ -619,6 +648,12 @@ func (s *Server) spacePage(w http.ResponseWriter, r *http.Request, v session) {
 		groups[f.ID] = &g
 	}
 	for _, h := range c.hosts {
+		if h.Lacks != "" {
+			d.Lacking++
+		}
+		if h.Lacks == "key" {
+			d.LackingKeys++
+		}
 		if !match(h, q) {
 			continue
 		}
@@ -650,6 +685,7 @@ type hostData struct {
 	Folders  []*folder
 	Keys     []option
 	Creds    []option
+	Proxies  []option
 	SSH      string
 	Terminal bool
 	Why      string // why there is no web terminal, when there is none
@@ -685,7 +721,7 @@ func (s *Server) showHost(w http.ResponseWriter, r *http.Request, v session, sp 
 		return
 	}
 	d := hostData{Space: navSpace{ID: sp.ID, Name: spaceName(sp), Locked: !writable(v, sp)}, Writable: writable(v, sp),
-		Folders: c.sortedFolders(), Keys: c.keys, Creds: c.creds}
+		Folders: c.sortedFolders(), Keys: c.keys, Creds: c.creds, Proxies: c.proxies}
 	if id == "" {
 		if !d.Writable {
 			s.render(w, r, http.StatusForbidden, "error", v, page{Title: "只读空间", Message: "你在这个空间里只能查看和连接主机。"})
@@ -752,7 +788,8 @@ func (s *Server) saveHost(w http.ResponseWriter, r *http.Request, v session) {
 	}
 	f := r.PostForm
 	h := host{ID: f.Get("id"), Name: strings.TrimSpace(f.Get("name")), Host: strings.TrimSpace(f.Get("host")), User: strings.TrimSpace(f.Get("user")),
-		Auth: f.Get("auth"), FolderID: f.Get("folder"), KeyID: f.Get("key"), CredentialID: f.Get("credential"), Notes: strings.TrimSpace(f.Get("notes"))}
+		Auth: f.Get("auth"), FolderID: f.Get("folder"), KeyID: f.Get("key"), CredentialID: f.Get("credential"), Notes: strings.TrimSpace(f.Get("notes")),
+		ProxyID: f.Get("proxy")}
 	h.Revision, _ = strconv.ParseInt(f.Get("revision"), 10, 64)
 	port, perr := strconv.Atoi(strings.TrimSpace(f.Get("port")))
 	h.Port = port
@@ -821,6 +858,10 @@ func (s *Server) saveHost(w http.ResponseWriter, r *http.Request, v session) {
 	opt("keyId", h.KeyID)
 	opt("credentialId", h.CredentialID)
 	opt("notes", h.Notes)
+	opt("proxyId", h.ProxyID)
+	if h.KeyID != "" || h.CredentialID != "" || h.Auth != "key" {
+		bound(data)
+	}
 	if f.Get("clear_fingerprint") == "1" {
 		delete(data, "fingerprint")
 	}
@@ -1304,6 +1345,8 @@ func auditText(e store.AuditEntry) string {
 		return "修改可见范围"
 	case "space.delete":
 		return "删除共享空间"
+	case "import.finalshell":
+		return "从 FinalShell 导入"
 	}
 	return e.Action + t
 }

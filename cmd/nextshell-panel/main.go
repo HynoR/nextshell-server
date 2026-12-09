@@ -1,5 +1,7 @@
 // Command nextshell-panel is the self-hosted NextShell cloud SSH panel: the web panel and Sync API v1
 // on one port, and account management from the command line.
+//
+//go:debug multipartmaxparts=6000
 package main
 
 import (
