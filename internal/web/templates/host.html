@@ -42,11 +42,11 @@
     </label>
     <label data-for="key">密钥
       <select name="key"><option value="">—</option>{{$k := .Host.KeyID}}{{range .Keys}}<option value="{{.ID}}"{{if eq .ID $k}} selected{{end}}>{{.Name}}</option>{{end}}</select>
-      {{if not .Keys}}<span class="hint">这个空间里还没有密钥：在 NextShell 里把密钥连同主机复制过来。</span>{{end}}
+      <span class="hint">{{if not .Keys}}这个空间里还没有密钥。{{end}}在<a href="/s/{{.Space.ID}}/keys">密钥和凭据</a>里添加或生成。</span>
     </label>
     <label>凭据
       <select name="credential"><option value="">不用凭据</option>{{$c := .Host.CredentialID}}{{range .Creds}}<option value="{{.ID}}"{{if eq .ID $c}} selected{{end}}>{{.Name}}</option>{{end}}</select>
-      <span class="hint">选了凭据，用户和认证就以凭据为准。</span>
+      <span class="hint">选了凭据，用户和认证就以凭据为准。<a href="/s/{{.Space.ID}}/keys#cred-form">管理凭据</a></span>
     </label>
     <label class="wide">主机指纹
       <input value="{{or .Host.Fingerprint "未记录"}}" readonly class="mono" aria-readonly="true">

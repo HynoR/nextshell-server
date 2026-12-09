@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"html"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -60,7 +61,7 @@ func (b *browser) do(method, path string, form url.Values) (int, string) {
 	}
 	defer res.Body.Close()
 	raw, _ := io.ReadAll(res.Body)
-	return res.StatusCode, string(raw)
+	return res.StatusCode, html.UnescapeString(string(raw)) // so tests compare text, however the template escaped it
 }
 
 func (b *browser) get(path string) (int, string)                { return b.do("GET", path, nil) }

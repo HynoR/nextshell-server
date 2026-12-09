@@ -32,6 +32,7 @@ const usage = `nextshell-panel — NextShell 云 SSH 面板
   nextshell-panel user add <账号> [--role member]   新建账号，密码从标准输入读
   nextshell-panel user passwd <账号>                改密码（该账号所有设备随之退出）
   nextshell-panel user role <账号> <admin|member>   改角色
+  nextshell-panel user delete <账号> --yes          删除账号和它的私人空间
   nextshell-panel user list
 
 公共选项：--data <目录>（默认 ./data）  --master-key <文件>（或环境变量 NEXTSHELL_PANEL_MASTER_KEY）
@@ -240,15 +241,16 @@ func readPassword(prompt string) (string, error) {
 
 func user(args []string) error {
 	if len(args) == 0 {
-		return errors.New("用法：nextshell-panel user <add|passwd|role|list> …")
+		return errors.New("用法：nextshell-panel user <add|passwd|role|delete|list> …")
 	}
 	fs, c := flags("user " + args[0])
 	role := fs.String("role", syncapi.RoleMember, "")
+	yes := fs.Bool("yes", false, "")
 	pos, e := parse(fs, args[1:])
 	if e != nil {
 		return e
 	}
-	need := map[string]int{"add": 1, "passwd": 1, "role": 2, "list": 0}
+	need := map[string]int{"add": 1, "passwd": 1, "role": 2, "delete": 1, "list": 0}
 	n, ok := need[args[0]]
 	if !ok {
 		return fmt.Errorf("未知命令 user %s", args[0])
@@ -271,6 +273,7 @@ func user(args []string) error {
 		if e != nil {
 			return e
 		}
+		cliAudit(st, "account.add", a.Name, roleName[a.Role])
 		fmt.Printf("已新建 %s（%s）\n", a.Name, a.Role)
 	case "passwd":
 		pw, e := readPassword("新密码：")
@@ -280,12 +283,24 @@ func user(args []string) error {
 		if e = st.SetPassword(pos[0], pw); e != nil {
 			return e
 		}
+		cliAudit(st, "account.password", pos[0], "")
 		fmt.Printf("已修改 %s 的密码，它的设备都已退出登录\n", pos[0])
 	case "role":
 		if e = st.SetRole(pos[0], pos[1]); e != nil {
 			return e
 		}
+		cliAudit(st, "account.role", pos[0], roleName[pos[1]])
 		fmt.Printf("%s 现在是 %s\n", pos[0], pos[1])
+	case "delete":
+		if !*yes {
+			return fmt.Errorf("删除 %s 会一并删除它的私人空间；确认请加 --yes", pos[0])
+		}
+		a, e := st.DeleteAccount(pos[0])
+		if e != nil {
+			return e
+		}
+		cliAudit(st, "account.delete", a.Name, roleName[a.Role])
+		fmt.Printf("已删除 %s，以及它的私人空间和设备\n", a.Name)
 	case "list":
 		list, e := st.Accounts()
 		if e != nil {
@@ -297,3 +312,11 @@ func user(args []string) error {
 	}
 	return nil
 }
+
+func cliAudit(st *store.Store, action, target, detail string) {
+	if e := st.Audit(store.Account{}, store.AuditEntry{Via: store.ViaCLI, Action: action, Target: target, Detail: detail}); e != nil {
+		log.Printf("记录操作失败：%v", e)
+	}
+}
+
+var roleName = map[string]string{syncapi.RoleAdmin: "管理员", syncapi.RoleMember: "员工"}

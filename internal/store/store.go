@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS records(space TEXT NOT NULL REFERENCES spaces(id) ON 
 CREATE INDEX IF NOT EXISTS records_seq ON records(space,seq);
 CREATE TABLE IF NOT EXISTS terminal_log(id TEXT PRIMARY KEY,account TEXT NOT NULL,account_name TEXT NOT NULL,started_at TEXT NOT NULL,ended_at TEXT NOT NULL DEFAULT '',body BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS terminal_log_started ON terminal_log(started_at);
+CREATE TABLE IF NOT EXISTS audit_log(id TEXT PRIMARY KEY,at TEXT NOT NULL,account TEXT NOT NULL,account_name TEXT NOT NULL,body BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS audit_log_at ON audit_log(at);
 CREATE TABLE IF NOT EXISTS web_sessions(verifier BLOB PRIMARY KEY,account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,csrf TEXT NOT NULL,expires_at TEXT NOT NULL);
 PRAGMA user_version=1;
 `
@@ -492,20 +494,50 @@ func (s *Store) Changes(space string, after int64, limit int) (out []syncapi.Rec
 	return out, cursor, more, rows.Err()
 }
 
-// Push applies changes to space in order, each on its own (Sync API v1 §5.3), as account by.
+// Push applies changes to space in order, each on its own (Sync API v1 §5.3), as account by, made in
+// NextShell.
 func (s *Store) Push(space string, by Account, changes []syncapi.Change) ([]syncapi.Result, int64, error) {
+	return s.PushVia(space, by, ViaSync, changes)
+}
+
+// PushVia is Push for changes made through via (ViaWeb, ViaSync); each applied change is logged.
+func (s *Store) PushVia(space string, by Account, via string, changes []syncapi.Change) ([]syncapi.Result, int64, error) {
 	tx, e := s.db.Begin()
 	if e != nil {
 		return nil, 0, e
 	}
 	defer tx.Rollback()
+	label := ""
 	out := make([]syncapi.Result, 0, len(changes))
 	for _, c := range changes {
+		name := recordName(c.Data)
+		if c.Deleted {
+			if name, e = s.liveName(tx, space, c.Kind, c.ID); e != nil {
+				return nil, 0, e
+			}
+		}
 		r, e := s.apply(tx, space, by, c)
 		if e != nil {
 			return nil, 0, e
 		}
 		out = append(out, r)
+		if r.Status != syncapi.StatusOK {
+			continue
+		}
+		if label == "" {
+			if label, e = spaceLabel(tx, space); e != nil {
+				return nil, 0, e
+			}
+		}
+		action := ActionUpdate
+		if c.Deleted {
+			action = ActionDelete
+		} else if c.BaseRevision == 0 {
+			action = ActionCreate
+		}
+		if e = s.audit(tx, by, AuditEntry{Via: via, Action: action, Space: label, Kind: c.Kind, Target: name}); e != nil {
+			return nil, 0, e
+		}
 	}
 	var seq int64
 	if e = tx.QueryRow("SELECT seq FROM spaces WHERE id=?", space).Scan(&seq); e != nil {
@@ -615,7 +647,8 @@ ON CONFLICT(space,kind,id) DO UPDATE SET revision=excluded.revision,seq=excluded
 	return res, nil
 }
 
-// Collect drops tombstones deleted before before; cursors older than them expire.
+// Collect drops tombstones deleted before before; cursors older than them expire. It also drops
+// expired web sessions, and log entries older than LogLife.
 func (s *Store) Collect(before time.Time) error {
 	tx, e := s.db.Begin()
 	if e != nil {
@@ -630,6 +663,13 @@ func (s *Store) Collect(before time.Time) error {
 		return e
 	}
 	if _, e = tx.Exec("DELETE FROM web_sessions WHERE expires_at<?", stamp(s.Now())); e != nil {
+		return e
+	}
+	old := stamp(s.Now().Add(-LogLife))
+	if _, e = tx.Exec("DELETE FROM audit_log WHERE at<?", old); e != nil {
+		return e
+	}
+	if _, e = tx.Exec("DELETE FROM terminal_log WHERE started_at<? AND ended_at<>''", old); e != nil {
 		return e
 	}
 	return tx.Commit()

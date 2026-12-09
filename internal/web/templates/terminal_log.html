@@ -1,5 +1,6 @@
 {{define "terminal_log"}}{{template "top" .}}
-<div class="head"><div><h1>终端记录</h1><p class="sub">谁在什么时候从网页终端连了哪台主机。只记录连接本身，不记录会话内容。最近 300 条。</p></div></div>
+<div class="head"><div><h1>记录</h1><p class="sub">谁在什么时候从网页终端连了哪台主机。只记录连接本身，不记录会话内容。保留一年，这里显示最近 300 条。</p></div></div>
+{{template "logtabs" .}}
 <section class="card">
   {{with .Data}}
   <table class="plain">

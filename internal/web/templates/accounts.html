@@ -1,8 +1,8 @@
 {{define "accounts"}}{{template "top" .}}
-<div class="head"><div><h1>账号</h1><p class="sub">管理员可读写所有共享空间；员工只能查看和连接被允许看见的空间。每个账号另有自己的私人空间。</p></div></div>
+<div class="head"><div><h1>账号</h1><p class="sub">管理员可读写所有共享空间；员工只能查看和连接被允许看见的空间。每个账号另有自己的私人空间。删除账号会一并删除它的私人空间，让它的设备退出登录；它在共享空间里改过的东西保留。</p></div></div>
 <section class="card">
   <table class="plain">
-    <thead><tr><th>账号</th><th>角色</th><th>重设密码</th></tr></thead>
+    <thead><tr><th>账号</th><th>角色</th><th>重设密码</th><th>删除</th></tr></thead>
     <tbody>{{range .Data}}<tr>
       <td>{{.Name}}{{if eq .Name $.Account.Name}} <span class="tag">你</span>{{end}}</td>
       <td>{{if eq .Name $.Account.Name}}{{roleName .Role}}{{else}}
@@ -16,6 +16,11 @@
           <input name="password" type="password" autocomplete="new-password" minlength="10" required placeholder="新密码" aria-label="新密码">
           <button>重设</button>
         </form></td>
+      <td>{{if ne .Name $.Account.Name}}<form method="post" action="/admin/accounts/{{.Name}}/delete" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input name="confirm" required placeholder="输入 {{.Name}} 确认" aria-label="输入账号名确认删除" autocomplete="off" class="confirm">
+          <button class="danger">删除</button>
+        </form>{{end}}</td>
     </tr>{{end}}</tbody>
   </table>
 </section>

@@ -430,5 +430,5 @@ func (s *Server) terminalLogPage(w http.ResponseWriter, r *http.Request, v sessi
 		s.internal(w, e)
 		return
 	}
-	s.render(w, r, http.StatusOK, "terminal_log", v, page{Title: "终端记录", Section: "terminal", Data: list})
+	s.render(w, r, http.StatusOK, "terminal_log", v, page{Title: "终端记录", Section: "log", Data: list})
 }

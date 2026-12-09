@@ -1,0 +1,25 @@
+{{define "logtabs"}}<nav class="tabs" aria-label="记录"><a href="/admin/log"{{if eq .Title "操作记录"}} aria-current="page"{{end}}>操作</a><a href="/admin/terminal"{{if eq .Title "终端记录"}} aria-current="page"{{end}}>网页终端</a></nav>{{end}}
+{{define "audit"}}{{template "top" .}}{{with .Data}}
+<div class="head">
+  <div><h1>记录</h1><p class="sub">谁在什么时候改了什么：NextShell 同步上来的和网页上改的都在这里，还有账号和空间的变动。不记录改动的内容，也不记录任何密码。保留一年，这里显示最近 500 条。</p></div>
+  <form method="get" class="inline" role="search">
+    <select name="who" aria-label="只看某个账号"><option value="">所有账号</option>{{$who := .Who}}{{range .Accounts}}<option value="{{.Name}}"{{if eq .Name $who}} selected{{end}}>{{.Name}}</option>{{end}}</select>
+    <button>筛选</button>
+  </form>
+</div>
+{{template "logtabs" $}}
+<section class="card">
+  {{if .Entries}}
+  <table class="plain">
+    <thead><tr><th>时间</th><th>账号</th><th>操作</th><th>空间</th><th>来自</th></tr></thead>
+    <tbody>{{range .Entries}}<tr>
+      <td class="muted nowrap" title="{{.At}}">{{since .At}}</td>
+      <td>{{or .AccountName "—"}}</td>
+      <td>{{auditText .}}{{if .Detail}} <span class="muted">· {{.Detail}}</span>{{end}}</td>
+      <td>{{.Space}}</td>
+      <td class="muted">{{viaName .Via}}</td>
+    </tr>{{end}}</tbody>
+  </table>
+  {{else}}<p class="muted">{{if .Who}}{{.Who}} 还没有操作记录。{{else}}还没有操作记录。{{end}}</p>{{end}}
+</section>
+{{end}}{{template "bottom" .}}{{end}}

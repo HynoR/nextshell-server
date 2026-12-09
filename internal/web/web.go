@@ -62,6 +62,12 @@ func New(st *store.Store) *Server {
 	m.HandleFunc("POST /s/{space}/hosts/{id}/delete", s.auth(s.deleteHost))
 	m.HandleFunc("POST /s/{space}/folders", s.auth(s.saveFolder))
 	m.HandleFunc("POST /s/{space}/folders/{id}/delete", s.auth(s.deleteFolder))
+	m.HandleFunc("GET /s/{space}/keys", s.auth(s.keysPage))
+	m.HandleFunc("POST /s/{space}/keys", s.auth(s.addKey))
+	m.HandleFunc("POST /s/{space}/keys/{id}", s.auth(s.renameKey))
+	m.HandleFunc("POST /s/{space}/keys/{id}/delete", s.auth(s.deleteKeyOrCredential("key")))
+	m.HandleFunc("POST /s/{space}/credentials", s.auth(s.saveCredential))
+	m.HandleFunc("POST /s/{space}/credentials/{id}/delete", s.auth(s.deleteKeyOrCredential("credential")))
 	m.HandleFunc("GET /s/{space}/hosts/{id}/terminal", s.auth(s.terminalPage))
 	m.HandleFunc("GET /s/{space}/hosts/{id}/terminal/ws", s.auth(s.terminalSocket))
 	m.HandleFunc("POST /s/{space}/hosts/{id}/trust", s.auth(s.trustHost))
@@ -73,6 +79,8 @@ func New(st *store.Store) *Server {
 	m.HandleFunc("POST /admin/accounts", s.admin(s.addAccount))
 	m.HandleFunc("POST /admin/accounts/{name}/role", s.admin(s.setRole))
 	m.HandleFunc("POST /admin/accounts/{name}/password", s.admin(s.resetPassword))
+	m.HandleFunc("POST /admin/accounts/{name}/delete", s.admin(s.deleteAccount))
+	m.HandleFunc("GET /admin/log", s.admin(s.auditPage))
 	m.HandleFunc("GET /admin/spaces", s.admin(s.spacesPage))
 	m.HandleFunc("POST /admin/spaces", s.admin(s.createSpace))
 	m.HandleFunc("GET /admin/spaces/{space}", s.admin(s.spaceAdminPage))
@@ -304,11 +312,17 @@ func (s *Server) sign(notice string) string {
 // done redirects to to, showing notice there.
 func (s *Server) done(w http.ResponseWriter, r *http.Request, to, notice string) {
 	if notice != "" {
+		to, frag, _ := strings.Cut(to, "#")
 		sep := "?"
 		if strings.Contains(to, "?") {
 			sep = "&"
 		}
 		to += sep + "ok=" + url.QueryEscape(notice) + "&sig=" + s.sign(notice)
+		if frag != "" {
+			to += "#" + frag
+		}
+		http.Redirect(w, r, to, http.StatusSeeOther)
+		return
 	}
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
@@ -337,6 +351,10 @@ var funcs = template.FuncMap{
 			return "管理员"
 		}
 		return "员工"
+	},
+	"auditText": auditText,
+	"viaName": func(v string) string {
+		return map[string]string{store.ViaSync: "NextShell", store.ViaWeb: "网页", store.ViaCLI: "服务器命令行"}[v]
 	},
 	"authName": func(a string) string {
 		switch a {
@@ -711,7 +729,7 @@ func (s *Server) writableSpace(w http.ResponseWriter, r *http.Request, v session
 }
 
 func (s *Server) push(sp store.Space, v session, c syncapi.Change) (string, error) {
-	res, _, e := s.Store.Push(sp.ID, v.Account, []syncapi.Change{c})
+	res, _, e := s.Store.PushVia(sp.ID, v.Account, store.ViaWeb, []syncapi.Change{c})
 	if e != nil {
 		return "", e
 	}
@@ -958,6 +976,7 @@ func (s *Server) myPassword(w http.ResponseWriter, r *http.Request, v session) {
 		s.done(w, r, "/me", e.Error())
 		return
 	}
+	s.audit(v, "account.password", "", v.Account.Name, "")
 	// Changing a password signs everything out, this browser included.
 	s.done(w, r, "/login", "密码已修改，请重新登录；NextShell 里也需要重新登录")
 }
@@ -996,6 +1015,7 @@ func (s *Server) addAccount(w http.ResponseWriter, r *http.Request, v session) {
 		s.done(w, r, "/admin/accounts", "没有新建："+e.Error())
 		return
 	}
+	s.audit(v, "account.add", "", name, roleNames[r.PostFormValue("role")])
 	s.done(w, r, "/admin/accounts", "已新建账号 "+name)
 }
 
@@ -1009,6 +1029,7 @@ func (s *Server) setRole(w http.ResponseWriter, r *http.Request, v session) {
 		s.done(w, r, "/admin/accounts", e.Error())
 		return
 	}
+	s.audit(v, "account.role", "", name, roleNames[role])
 	s.done(w, r, "/admin/accounts", name+" 的角色已改")
 }
 
@@ -1018,6 +1039,7 @@ func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request, v session
 		s.done(w, r, "/admin/accounts", "没有修改："+e.Error())
 		return
 	}
+	s.audit(v, "account.password", "", name, "")
 	if name == v.Account.Name {
 		s.done(w, r, "/login", "密码已修改，请重新登录")
 		return
@@ -1069,6 +1091,7 @@ func (s *Server) createSpace(w http.ResponseWriter, r *http.Request, v session) 
 		s.internal(w, e)
 		return
 	}
+	s.audit(v, "space.create", sp.Name, "", "")
 	s.done(w, r, "/admin/spaces/"+sp.ID, "已新建空间。勾选能看见它的员工；管理员都能看见。")
 }
 
@@ -1146,6 +1169,7 @@ func (s *Server) renameSpace(w http.ResponseWriter, r *http.Request, v session) 
 		s.internal(w, e)
 		return
 	}
+	s.audit(v, "space.rename", strings.TrimSpace(r.PostFormValue("name")), "", "原名 "+sp.Name)
 	s.done(w, r, back, "已改名")
 }
 
@@ -1163,6 +1187,17 @@ func (s *Server) setViewers(w http.ResponseWriter, r *http.Request, v session) {
 		s.done(w, r, "/admin/spaces/"+sp.ID, "有账号刚被删除，请刷新后再选")
 		return
 	}
+	var names []string
+	if vs, e := s.Store.Viewers(sp.ID); e == nil {
+		for _, a := range vs {
+			names = append(names, a.Name)
+		}
+	}
+	detail := "只有管理员"
+	if len(names) > 0 {
+		detail = "员工：" + strings.Join(names, "、")
+	}
+	s.audit(v, "space.viewers", sp.Name, "", detail)
 	s.done(w, r, "/admin/spaces/"+sp.ID, "已保存可见范围")
 }
 
@@ -1175,9 +1210,100 @@ func (s *Server) deleteSpace(w http.ResponseWriter, r *http.Request, v session) 
 		s.done(w, r, "/admin/spaces/"+sp.ID, "没有删除：请输入空间名确认")
 		return
 	}
+	c, e := s.contents(sp.ID)
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
 	if e := s.Store.DeleteSpace(sp.ID); e != nil {
 		s.internal(w, e)
 		return
 	}
+	s.audit(v, "space.delete", sp.Name, "", strconv.Itoa(len(c.hosts))+" 台主机")
 	s.done(w, r, "/admin/spaces", "已删除空间 "+sp.Name)
+}
+
+var roleNames = map[string]string{syncapi.RoleAdmin: "管理员", syncapi.RoleMember: "员工"}
+
+// audit logs an admin operation; a failure to log is reported but does not undo it.
+func (s *Server) audit(v session, action, space, target, detail string) {
+	if e := s.Store.Audit(v.Account, store.AuditEntry{Via: store.ViaWeb, Action: action, Space: space, Target: target, Detail: detail}); e != nil {
+		log.Printf("web: audit %s: %v", action, e)
+	}
+}
+
+func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request, v session) {
+	name := r.PathValue("name")
+	switch {
+	case name == v.Account.Name:
+		s.done(w, r, "/admin/accounts", "不能删除自己，请让另一位管理员来删")
+		return
+	case strings.TrimSpace(r.PostFormValue("confirm")) != name:
+		s.done(w, r, "/admin/accounts", "没有删除：请输入账号名确认")
+		return
+	}
+	a, e := s.Store.DeleteAccount(name)
+	if e != nil {
+		s.done(w, r, "/admin/accounts", "没有删除："+e.Error())
+		return
+	}
+	s.audit(v, "account.delete", "", name, roleNames[a.Role])
+	s.done(w, r, "/admin/accounts", "已删除账号 "+name+"：它的私人空间、设备和登录都已清除")
+}
+
+type auditData struct {
+	Entries  []store.AuditEntry
+	Who      string
+	Accounts []store.Account
+}
+
+func (s *Server) auditPage(w http.ResponseWriter, r *http.Request, v session) {
+	who := r.URL.Query().Get("who")
+	list, e := s.Store.AuditLog(500, who)
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	all, e := s.Store.Accounts()
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	s.render(w, r, http.StatusOK, "audit", v, page{Title: "操作记录", Section: "log", Data: auditData{list, who, all}})
+}
+
+var kindNames = map[string]string{"connection": "主机", "folder": "目录", "key": "密钥", "credential": "凭据", "proxy": "代理", "command": "命令"}
+
+// auditText says what an entry did, without the space (a column of its own).
+func auditText(e store.AuditEntry) string {
+	t := "「" + e.Target + "」"
+	k := kindNames[e.Kind]
+	if k == "" {
+		k = e.Kind
+	}
+	switch e.Action {
+	case store.ActionCreate:
+		return "新建" + k + t
+	case store.ActionUpdate:
+		return "修改" + k + t
+	case store.ActionDelete:
+		return "删除" + k + t
+	case "account.add":
+		return "新建账号" + t
+	case "account.role":
+		return "修改" + t + "的角色"
+	case "account.password":
+		return "修改" + t + "的密码"
+	case "account.delete":
+		return "删除账号" + t
+	case "space.create":
+		return "新建共享空间"
+	case "space.rename":
+		return "改名共享空间"
+	case "space.viewers":
+		return "修改可见范围"
+	case "space.delete":
+		return "删除共享空间"
+	}
+	return e.Action + t
 }
