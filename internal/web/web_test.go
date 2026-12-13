@@ -1,13 +1,16 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -201,7 +204,7 @@ func TestMemberSeesOnlyWhatIsSharedReadOnly(t *testing.T) {
 	}
 	// Bob's own space is his to edit.
 	mine := spaceOf(t, st, bob.ID)
-	if code, _ := b.post("/s/"+mine.ID+"/hosts", url.Values{"csrf": {tok}, "name": {"lab"}, "host": {"lab.local"}, "port": {"2222"}, "auth": {"agent"}}); code != 200 {
+	if code, _ := b.post("/s/"+mine.ID+"/hosts", url.Values{"csrf": {tok}, "name": {"lab"}, "host": {"lab.local"}, "port": {"2222"}, "user": {"bob"}, "auth": {"agent"}}); code != 200 {
 		t.Fatal("own space", code)
 	}
 	if rs, _ := st.Records(mine.ID); len(rs) != 1 {
@@ -277,7 +280,7 @@ func TestFoldersAndAccounts(t *testing.T) {
 		t.Fatal(rs)
 	}
 	f := rs[0].ID
-	b.post("/s/"+mine.ID+"/hosts", url.Values{"csrf": {tok}, "name": {"a"}, "host": {"a"}, "port": {"22"}, "auth": {"agent"}, "folder": {f}})
+	b.post("/s/"+mine.ID+"/hosts", url.Values{"csrf": {tok}, "name": {"a"}, "host": {"a"}, "port": {"22"}, "user": {"root"}, "auth": {"agent"}, "folder": {f}})
 	b.post("/s/"+mine.ID+"/folders/"+f+"/delete", url.Values{"csrf": {tok}})
 	if _, ok, _ := st.Record(mine.ID, "folder", f); !ok {
 		t.Fatal("a folder in use was deleted")
@@ -304,5 +307,30 @@ func TestFoldersAndAccounts(t *testing.T) {
 	b.post("/admin/spaces/"+sp.ID+"/delete", url.Values{"csrf": {tok}, "confirm": {"tmp"}})
 	if _, ok, _ := st.Space(sp.ID); ok {
 		t.Fatal("not deleted")
+	}
+}
+
+// A refused form leaves a line in the log saying why, without the password or what was typed.
+func TestRefusedFormsAreLogged(t *testing.T) {
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	_, base := fixture(t)
+	b := open(t, base)
+	b.post("/login", url.Values{"user": {"alice"}, "password": {"wrong-password-123"}})
+	b.login("alice", "alice-password")
+	b.post("/admin/spaces", url.Values{"name": {"x"}, "csrf": {"stale"}})
+	req, _ := http.NewRequest("POST", base+"/admin/spaces", strings.NewReader(url.Values{"name": {"x"}, "csrf": {b.csrf()}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "https://evil.example")
+	b.c.Do(req)
+	got := out.String()
+	for _, want := range []string{"POST /login → 401", `POST "/admin/spaces": the form's token`, "POST /admin/spaces → 403", `Origin "evil.example"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("log lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "wrong-password") || strings.Contains(got, "alice") {
+		t.Errorf("log shows what was typed:\n%s", got)
 	}
 }

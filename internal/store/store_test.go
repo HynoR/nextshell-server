@@ -138,3 +138,59 @@ func TestPasswordChangeSignsOutDevicesAndRolesHold(t *testing.T) {
 	}
 	_ = time.Now
 }
+
+// A read from the start spans pages while a tombstone above its first page has been collected: its
+// later pages must not expire, while an old plain cursor below the collected tombstone still does.
+func TestPagedReadFromTheStartSurvivesCollect(t *testing.T) {
+	s, e := Open(filepath.Join(t.TempDir(), "panel.db"), testKey(1))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	a, _ := s.AddAccount("admin", "admin-password", syncapi.RoleAdmin)
+	sp, _ := s.CreateSpace("ops")
+	var ids []string
+	for _, n := range []string{"a", "b", "c"} {
+		id := uuid.NewString()
+		data, _ := json.Marshal(map[string]any{"id": id, "name": n, "host": "10.0.0.1"})
+		if r, _, e := s.Push(sp.ID, a, []syncapi.Change{{Kind: "connection", ID: id, Data: data}}); e != nil || r[0].Status != syncapi.StatusOK {
+			t.Fatal(r, e)
+		}
+		ids = append(ids, id)
+	}
+	if r, _, e := s.Push(sp.ID, a, []syncapi.Change{{Kind: "connection", ID: ids[2], BaseRevision: 1, Deleted: true}}); e != nil || r[0].Status != syncapi.StatusOK {
+		t.Fatal(r, e)
+	}
+	if e := s.Collect(time.Now().Add(time.Hour)); e != nil {
+		t.Fatal(e)
+	}
+	if _, _, _, e := s.ChangesAt(sp.ID, "1", 1); e != ErrCursorExpired {
+		t.Fatalf("an old plain cursor: %v", e)
+	}
+	var got []string
+	cur := ""
+	for range 10 {
+		recs, next, more, e := s.ChangesAt(sp.ID, cur, 1)
+		if e != nil {
+			t.Fatalf("page after %q: %v", cur, e)
+		}
+		for _, r := range recs {
+			got = append(got, r.ID)
+		}
+		cur = next
+		if !more {
+			break
+		}
+	}
+	if len(got) != 2 || got[0] != ids[0] || got[1] != ids[1] {
+		t.Fatalf("read %v", got)
+	}
+	if _, _, _, e := s.ChangesAt(sp.ID, cur, 1); e != nil {
+		t.Fatalf("the final cursor %q: %v", cur, e)
+	}
+	for _, bad := range []string{"x", "-1", "f-1", "99"} {
+		if _, _, _, e := s.ChangesAt(sp.ID, bad, 1); e != ErrBadCursor {
+			t.Errorf("cursor %q: %v", bad, e)
+		}
+	}
+}

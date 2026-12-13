@@ -52,7 +52,10 @@ func (c *contents) keyViews() ([]keyView, []credView) {
 	for _, h := range c.hosts {
 		if h.CredentialID != "" {
 			used["credential:"+h.CredentialID] = append(used["credential:"+h.CredentialID], h.Name)
-		} else if h.Auth == "key" && h.KeyID != "" {
+		}
+		// Any keyId counts, whatever the auth: NextShell keeps a host's reference to a deleted key and
+		// then cannot save that host (storage refuses a key that is gone).
+		if h.KeyID != "" {
 			used["key:"+h.KeyID] = append(used["key:"+h.KeyID], h.Name)
 		}
 	}
@@ -83,7 +86,7 @@ func (c *contents) keyViews() ([]keyView, []credView) {
 			cv := credView{ID: rid, Name: str(m, "name"), User: str(m, "user"), Auth: str(m, "auth"), KeyID: str(m, "keyId"),
 				HasSecret: r.Secret != nil && *r.Secret != "", Revision: r.Revision, UpdatedAt: r.UpdatedAt, UpdatedBy: r.UpdatedBy.Name}
 			cv.KeyName = names[cv.KeyID]
-			if cv.Auth == "key" && cv.KeyID != "" {
+			if cv.KeyID != "" {
 				used["key:"+cv.KeyID] = append(used["key:"+cv.KeyID], "凭据 "+cv.Name)
 			}
 			creds = append(creds, cv)

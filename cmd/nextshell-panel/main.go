@@ -161,8 +161,11 @@ func serve(args []string) error {
 		log.Print("还没有账号：先用 `nextshell-panel user add <账号> --role admin` 建一个管理员")
 	}
 	mux := http.NewServeMux()
-	mux.Handle(syncapi.Prefix+"/", api.New(st, "nextshell-panel"))
+	syncAPI := api.New(st, "nextshell-panel")
 	ui := web.New(st)
+	// One budget per account name, whichever door the guesses come through.
+	ui.Logins = syncAPI.Logins
+	mux.Handle(syncapi.Prefix+"/", syncAPI)
 	ui.Terminal.Enabled, ui.Terminal.Idle = *term, *idle
 	mux.Handle("/", ui)
 	srv := &http.Server{
@@ -173,6 +176,7 @@ func serve(args []string) error {
 		WriteTimeout:      2 * time.Minute, // a WebSocket connection is hijacked, which clears both
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    64 << 10,
+		ErrorLog:          serverLog(),
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -189,6 +193,9 @@ func serve(args []string) error {
 	}
 	log.Printf("面板在 %s://%s/ ，Sync API v1 在 %s", scheme, *listen, syncapi.Prefix)
 	if *cert != "" {
+		if fp, e := certFingerprint(*cert, *key); e == nil {
+			log.Printf("证书指纹（SHA-256，自签名证书时填到 NextShell 的「证书指纹」）：%s", fp)
+		}
 		e = srv.ListenAndServeTLS(*cert, *key)
 	} else {
 		e = srv.ListenAndServe()

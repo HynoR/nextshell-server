@@ -217,6 +217,7 @@ func (s *Server) applyBatch(w http.ResponseWriter, r *http.Request, v session) {
 		switch mode {
 		case "credential", "newcred":
 			set("credentialId", credID)
+			delete(next, "keyId") // the credential's login replaces it; left behind it would pin the key
 			bound(next)
 		case "key":
 			delete(next, "credentialId")
@@ -233,6 +234,15 @@ func (s *Server) applyBatch(w http.ResponseWriter, r *http.Request, v session) {
 		}
 		if user != "" && (mode == "key" || mode == "password") {
 			set("user", user)
+		}
+		if (mode == "key" || mode == "password") && strings.TrimSpace(str(next, "user")) == "" {
+			// It logged in as its credential's user: keep that user, as NextShell does when a credential goes.
+			if cu := strings.TrimSpace(str(c.raw["credential:"+str(data, "credentialId")], "user")); cu != "" {
+				set("user", cu)
+			} else {
+				bad("「" + str(data, "name") + "」没有用户名：请在“用户”里填写")
+				return
+			}
 		}
 		switch proxy {
 		case "keep":

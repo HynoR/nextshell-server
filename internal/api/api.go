@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"nextshell.dev/panel/internal/authlimit"
 	"nextshell.dev/panel/internal/store"
 	"nextshell.dev/v2/syncapi"
 )
@@ -23,13 +24,13 @@ type Server struct {
 	Store *store.Store
 	Name  string
 
-	mu       sync.Mutex
-	failures map[string][]time.Time // failed logins by account name
-	pushes   sync.Mutex             // one push at a time: CAS and seq are per space, and SQLite has one writer
+	// Logins throttles password checks; the command shares one with the web sign-in.
+	Logins *authlimit.Limiter
+	pushes sync.Mutex // one push at a time: CAS and seq are per space, and SQLite has one writer
 }
 
 func New(s *store.Store, name string) *Server {
-	return &Server{Store: s, Name: name, failures: map[string][]time.Time{}}
+	return &Server{Store: s, Name: name, Logins: authlimit.New(func() time.Time { return s.Now() })}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -156,63 +157,35 @@ func (s *Server) authenticate(r *http.Request) (store.Account, store.Device, str
 	return a, d, "", nil
 }
 
-const maxFailures, failureWindow = 5, time.Minute
-
-// throttled reports how long name must wait before another try, 0 if it need not.
-func (s *Server) throttled(name string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.Store.Now()
-	recent := s.failures[name][:0]
-	for _, t := range s.failures[name] {
-		if now.Sub(t) < failureWindow {
-			recent = append(recent, t)
-		}
-	}
-	if len(recent) == 0 {
-		delete(s.failures, name)
-	} else {
-		s.failures[name] = recent
-	}
-	if len(recent) < maxFailures {
-		return 0
-	}
-	return int(failureWindow.Seconds()-now.Sub(recent[0]).Seconds()) + 1
-}
-
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var l syncapi.DeviceLogin
 	if !decode(w, r, &l) {
 		return
 	}
-	if retry := s.throttled(l.User); retry > 0 {
+	// Names that do not exist are counted too, or the limit would tell which ones do.
+	at, retry, _ := s.Logins.Begin(r.Context(), l.User)
+	if at == nil {
 		w.Header().Set("Retry-After", strconv.Itoa(retry))
 		reply(w, http.StatusTooManyRequests, syncapi.Error{Code: syncapi.ErrRateLimited, RetryAfter: retry})
 		return
 	}
 	a, ok, e := s.Store.CheckPassword(l.User, l.Password)
+	at.Done(e == nil && ok)
 	if e != nil {
 		internal(w, e)
 		return
 	}
 	if !ok {
-		s.mu.Lock()
-		// Names that do not exist are counted too, or the limit would tell which ones do.
-		if len(s.failures) < 100000 {
-			s.failures[l.User] = append(s.failures[l.User], s.Store.Now())
-		}
-		s.mu.Unlock()
 		fail(w, http.StatusUnauthorized, syncapi.ErrBadCredentials)
 		return
 	}
-	s.mu.Lock()
-	delete(s.failures, l.User)
-	s.mu.Unlock()
 	tok, d, e := s.Store.CreateDevice(a.ID, l.DeviceName)
 	if e != nil {
 		internal(w, e)
 		return
 	}
+	// A device's token reads every space the account sees, secrets included: who let one in is logged.
+	s.audit(a, "device.login", d.Name, "")
 	reply(w, http.StatusOK, syncapi.DeviceToken{Token: tok, DeviceID: d.ID, Account: syncapi.Account{ID: a.ID, Name: a.Name}})
 }
 
@@ -243,7 +216,27 @@ func (s *Server) revoke(w http.ResponseWriter, a store.Account, id string) {
 		internal(w, e)
 		return
 	}
+	detail := ""
+	if d.Account != a.ID {
+		// An admin cut off someone else: most devices are just "NextShell", so the entry names whose it was.
+		owner, ok, e := s.Store.Account(d.Account)
+		if e != nil {
+			log.Printf("api: device owner: %v", e)
+		}
+		if !ok {
+			owner.Name = d.Account
+		}
+		detail = "设备属于 " + owner.Name
+	}
+	s.audit(a, "device.revoke", d.Name, detail)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// audit logs a device's sign-in or sign-out; a failure to log is reported but does not undo it.
+func (s *Server) audit(by store.Account, action, device, detail string) {
+	if e := s.Store.Audit(by, store.AuditEntry{Via: store.ViaSync, Action: action, Target: device, Detail: detail}); e != nil {
+		log.Printf("api: audit %s: %v", action, e)
+	}
 }
 
 func (s *Server) visible(a store.Account, sp store.Space) (bool, error) {
@@ -419,15 +412,6 @@ func (s *Server) changes(w http.ResponseWriter, r *http.Request, a store.Account
 		fail(w, http.StatusForbidden, syncapi.ErrNotMember)
 		return
 	}
-	after := int64(-1)
-	if v := r.URL.Query().Get("after"); v != "" {
-		n, e := strconv.ParseInt(v, 10, 64)
-		if e != nil || n < 0 || n > sp.Seq {
-			failField(w, http.StatusBadRequest, syncapi.ErrBadRequest, "after")
-			return
-		}
-		after = n
-	}
 	limit := syncapi.DefaultPage
 	if v := r.URL.Query().Get("limit"); v != "" {
 		n, e := strconv.Atoi(v)
@@ -437,7 +421,11 @@ func (s *Server) changes(w http.ResponseWriter, r *http.Request, a store.Account
 		}
 		limit = min(n, syncapi.MaxPage)
 	}
-	recs, cur, more, e := s.Store.Changes(sp.ID, after, limit)
+	recs, cur, more, e := s.Store.ChangesAt(sp.ID, r.URL.Query().Get("after"), limit)
+	if errors.Is(e, store.ErrBadCursor) {
+		failField(w, http.StatusBadRequest, syncapi.ErrBadRequest, "after")
+		return
+	}
 	if errors.Is(e, store.ErrCursorExpired) {
 		fail(w, http.StatusGone, syncapi.ErrCursorExpired)
 		return
@@ -446,7 +434,7 @@ func (s *Server) changes(w http.ResponseWriter, r *http.Request, a store.Account
 		internal(w, e)
 		return
 	}
-	reply(w, http.StatusOK, syncapi.Changes{Records: recs, Cursor: cursor(cur), More: more})
+	reply(w, http.StatusOK, syncapi.Changes{Records: recs, Cursor: cur, More: more})
 }
 
 func (s *Server) push(w http.ResponseWriter, r *http.Request, a store.Account, sp store.Space) {

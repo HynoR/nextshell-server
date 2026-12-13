@@ -20,10 +20,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"nextshell.dev/panel/internal/authlimit"
 	"nextshell.dev/panel/internal/store"
 	"nextshell.dev/v2/syncapi"
 )
@@ -39,8 +39,8 @@ type Server struct {
 	tpl   *template.Template
 	mux   *http.ServeMux
 
-	mu       sync.Mutex
-	failures map[string][]time.Time
+	// Logins throttles password checks; the command shares one with the Sync API.
+	Logins   *authlimit.Limiter
 	flashKey []byte // signs the notice a redirect carries, so a link cannot put words on a page
 
 	Terminal TerminalConfig
@@ -49,7 +49,7 @@ type Server struct {
 }
 
 func New(st *store.Store) *Server {
-	s := &Server{Store: st, failures: map[string][]time.Time{}, flashKey: make([]byte, 32), Terminal: defaultTerminal(), terms: terminals{open: map[string]int{}}}
+	s := &Server{Store: st, Logins: authlimit.New(func() time.Time { return st.Now() }), flashKey: make([]byte, 32), Terminal: defaultTerminal(), terms: terminals{open: map[string]int{}}}
 	rand.Read(s.flashKey)
 	s.tpl = template.Must(template.New("").Funcs(funcs).ParseFS(files, "templates/*.html"))
 	m := http.NewServeMux()
@@ -115,6 +115,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.Set("Cache-Control", "no-store")
 	}
 	if r.Method == http.MethodPost && !sameOrigin(r) {
+		// Logged with what the browser said, so a refusal of a real user's own form can be told apart
+		// from a forged one: Sec-Fetch-Site and the Origin's host, nothing the user typed. The path is
+		// quoted: it is decoded and anyone can send one, so it could otherwise start a log line of its own.
+		log.Printf("web: refused POST %q from another origin (Sec-Fetch-Site %q, Origin %q, Host %q)", r.URL.Path, r.Header.Get("Sec-Fetch-Site"), originHost(r), r.Host)
 		http.Error(w, "cross-origin request refused", http.StatusForbidden)
 		return
 	}
@@ -129,7 +133,55 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	}
-	s.mux.ServeHTTP(w, r)
+	if r.Method != http.MethodPost {
+		s.mux.ServeHTTP(w, r)
+		return
+	}
+	// A form someone submitted and the panel refused leaves a line in the service log: the route and
+	// the status, never the account name or what was typed. Without it a save that "did nothing" in a
+	// browser cannot be traced afterwards.
+	rec := &statusWriter{ResponseWriter: w}
+	s.mux.ServeHTTP(rec, r)
+	// Only routes the panel has: a POST to a path it does not know is a scanner, not a refused form,
+	// and logging it would flood the log with whatever paths they send.
+	if rec.status >= 400 && r.Pattern != "" {
+		log.Printf("web: %s → %d", r.Pattern, rec.status)
+	}
+}
+
+// statusWriter remembers the status a handler answered with.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the connection (the terminal's WebSocket hijacks it).
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// originHost is the host the request's Origin (or Referer) names, without path or query.
+func originHost(r *http.Request) string {
+	o := r.Header.Get("Origin")
+	if o == "" || o == "null" {
+		o = r.Header.Get("Referer")
+	}
+	if u, e := url.Parse(o); e == nil {
+		return u.Host
+	}
+	return ""
 }
 
 // sameOrigin refuses a POST another site made a browser send. Browsers say where a request came from
@@ -188,6 +240,7 @@ func (s *Server) auth(h handler) http.HandlerFunc {
 			return
 		}
 		if r.Method == http.MethodPost && !constantEq(r.PostFormValue("csrf"), v.CSRF) {
+			log.Printf("web: POST %q: the form's token is not this session's (a page from before a sign-in?)", r.URL.Path)
 			http.Error(w, "表单已过期，请刷新页面后重试", http.StatusForbidden)
 			return
 		}
@@ -225,52 +278,30 @@ func safeNext(n string) string {
 	return n
 }
 
-const maxFailures, failureWindow = 5, time.Minute
-
-func (s *Server) throttled(name string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.Store.Now()
-	recent := s.failures[name][:0]
-	for _, t := range s.failures[name] {
-		if now.Sub(t) < failureWindow {
-			recent = append(recent, t)
-		}
-	}
-	if len(recent) == 0 {
-		delete(s.failures, name)
-	} else {
-		s.failures[name] = recent
-	}
-	return len(recent) >= maxFailures
-}
-
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	name, pw, next := strings.TrimSpace(r.PostFormValue("user")), r.PostFormValue("password"), safeNext(r.PostFormValue("next"))
-	fail := func(msg string) {
-		s.render(w, r, http.StatusUnauthorized, "login", session{}, page{Title: "登录", Error: msg, Next: next, Form: map[string]string{"user": name}})
+	fail := func(status int, msg string) {
+		s.render(w, r, status, "login", session{}, page{Title: "登录", Error: msg, Next: next, Form: map[string]string{"user": name}})
 	}
-	if s.throttled(name) {
-		fail("尝试次数太多，请一分钟后再试")
+	at, _, busy := s.Logins.Begin(r.Context(), name)
+	if at == nil {
+		if busy {
+			fail(http.StatusTooManyRequests, "服务器正忙，请稍后再试")
+		} else {
+			fail(http.StatusTooManyRequests, "尝试次数太多，请一分钟后再试")
+		}
 		return
 	}
 	a, ok, e := s.Store.CheckPassword(name, pw)
+	at.Done(e == nil && ok)
 	if e != nil {
 		s.internal(w, e)
 		return
 	}
 	if !ok {
-		s.mu.Lock()
-		if len(s.failures) < 100000 {
-			s.failures[name] = append(s.failures[name], s.Store.Now())
-		}
-		s.mu.Unlock()
-		fail("账号或密码不对")
+		fail(http.StatusUnauthorized, "账号或密码不对")
 		return
 	}
-	s.mu.Lock()
-	delete(s.failures, name)
-	s.mu.Unlock()
 	tok, _, e := s.Store.CreateSession(a.ID)
 	if e != nil {
 		s.internal(w, e)
@@ -779,6 +810,9 @@ func (s *Server) push(sp store.Space, v session, c syncapi.Change) (string, erro
 	case syncapi.StatusConflict:
 		return "保存前有人改过它（可能是在 NextShell 里），请重新打开再改。", nil
 	}
+	if res[0].Error == syncapi.ErrBadReference && c.Deleted {
+		return "它还在被使用（可能是刚在 NextShell 里用上的），先让用它的主机或凭据改用别的。", nil
+	}
 	if res[0].Error == syncapi.ErrBadReference {
 		return "引用的目录、密钥或凭据已经不在了，请重新选择。", nil
 	}
@@ -792,7 +826,7 @@ func (s *Server) saveHost(w http.ResponseWriter, r *http.Request, v session) {
 	}
 	f := r.PostForm
 	h := host{ID: f.Get("id"), Name: strings.TrimSpace(f.Get("name")), Host: strings.TrimSpace(f.Get("host")), User: strings.TrimSpace(f.Get("user")),
-		Auth: f.Get("auth"), FolderID: f.Get("folder"), KeyID: f.Get("key"), CredentialID: f.Get("credential"), Notes: strings.TrimSpace(f.Get("notes")),
+		Auth: f.Get("auth"), FolderID: f.Get("folder"), KeyID: f.Get("key"), CredentialID: f.Get("credential"), Notes: strings.ReplaceAll(f.Get("notes"), "\r\n", "\n"),
 		ProxyID: f.Get("proxy")}
 	h.Revision, _ = strconv.ParseInt(f.Get("revision"), 10, 64)
 	port, perr := strconv.Atoi(strings.TrimSpace(f.Get("port")))
@@ -805,6 +839,10 @@ func (s *Server) saveHost(w http.ResponseWriter, r *http.Request, v session) {
 	case h.Host == "" || len(h.Host) > 253 || strings.ContainsAny(h.Host, " /\\@"):
 		bad("主机地址无效")
 		return
+	case h.User == "" && h.CredentialID == "":
+		// NextShell will not save a host with neither (model.Connection.Validate).
+		bad("请填写用户名")
+		return
 	case perr != nil || port < 1 || port > 65535:
 		bad("端口要在 1–65535 之间")
 		return
@@ -815,7 +853,8 @@ func (s *Server) saveHost(w http.ResponseWriter, r *http.Request, v session) {
 		bad("密钥认证需要选择一把密钥（或一个凭据）")
 		return
 	}
-	if h.Auth != "key" {
+	if h.Auth != "key" || h.CredentialID != "" {
+		// A credential brings its own login; a key left behind would keep that key from being deleted.
 		h.KeyID = ""
 	}
 	c, e := s.contents(sp.ID)
@@ -861,7 +900,10 @@ func (s *Server) saveHost(w http.ResponseWriter, r *http.Request, v session) {
 	opt("folderId", h.FolderID)
 	opt("keyId", h.KeyID)
 	opt("credentialId", h.CredentialID)
-	opt("notes", h.Notes)
+	// Browsers send CRLF; notes that only differ by that are left as NextShell saved them.
+	if strings.ReplaceAll(str(data, "notes"), "\r\n", "\n") != h.Notes {
+		opt("notes", h.Notes)
+	}
 	opt("proxyId", h.ProxyID)
 	if h.KeyID != "" || h.CredentialID != "" || h.Auth != "key" {
 		bound(data)
@@ -920,6 +962,10 @@ func (s *Server) saveFolder(w http.ResponseWriter, r *http.Request, v session) {
 	back := "/s/" + sp.ID
 	if name == "" || len(name) > 200 {
 		s.done(w, r, back, "目录名不能为空")
+		return
+	}
+	if strings.ContainsAny(name, "/\\\x00") { // NextShell refuses them (model.NormalizeFolderName)
+		s.done(w, r, back, "目录名不能含 / 或 \\")
 		return
 	}
 	data := map[string]json.RawMessage{}
@@ -1040,6 +1086,7 @@ func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request, v session)
 		s.internal(w, e)
 		return
 	}
+	s.audit(v, "device.revoke", "", d.Name, "")
 	s.done(w, r, "/me", "已让「"+d.Name+"」退出登录")
 }
 
@@ -1353,6 +1400,10 @@ func auditText(e store.AuditEntry) string {
 		return "删除共享空间"
 	case "import.finalshell":
 		return "从 FinalShell 导入"
+	case "device.login":
+		return "设备" + t + "登录同步"
+	case "device.revoke":
+		return "让设备" + t + "退出登录"
 	}
 	return e.Action + t
 }

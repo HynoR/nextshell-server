@@ -449,15 +449,52 @@ func (s *Store) unseal(space, kind, id string, box []byte) (body, error) {
 // ErrCursorExpired means changes after the cursor were collected: read the space from the start.
 var ErrCursorExpired = errors.New("cursor expired")
 
+// ErrBadCursor means a cursor that is malformed or ahead of the space.
+var ErrBadCursor = errors.New("bad cursor")
+
+// ChangesAt is Changes with the wire form of cursors (syncapi.ParseCursor): "" reads from the start,
+// and the pages of such a read carry scan cursors, which never expire. Without them a read of more
+// than one page failed with cursor_expired as soon as any tombstone above its first page had been
+// collected, so new devices and full resyncs of larger spaces never finished.
+func (s *Store) ChangesAt(space, after string, limit int) (out []syncapi.Record, cursor string, more bool, err error) {
+	seq, scan := int64(-1), true
+	if after != "" {
+		n, sc, ok := syncapi.ParseCursor(after)
+		if !ok {
+			return nil, "", false, ErrBadCursor
+		}
+		sp, found, e := s.Space(space)
+		if e != nil || !found {
+			return nil, "", false, e
+		}
+		if n > sp.Seq {
+			return nil, "", false, ErrBadCursor
+		}
+		seq, scan = n, sc
+		if scan {
+			seq = -1 - n // read on from n, as from the start: never expires
+		}
+	}
+	out, cur, more, err := s.Changes(space, seq, limit)
+	if err != nil {
+		return nil, "", false, err
+	}
+	if more && scan {
+		return out, syncapi.ScanCursor(cur), more, nil
+	}
+	return out, syncapi.PlainCursor(cur), more, nil
+}
+
 // Changes returns up to limit records of space changed after cursor after, in order. A negative after
-// reads from the start, which never expires.
+// is a position within a read from the start, which never expires: -1 is the start, -1-n reads on
+// from n.
 func (s *Store) Changes(space string, after int64, limit int) (out []syncapi.Record, cursor int64, more bool, err error) {
 	sp, ok, e := s.Space(space)
 	if e != nil || !ok {
 		return nil, 0, false, e
 	}
 	if after < 0 {
-		after = 0
+		after = -1 - after
 	} else if after < sp.MinSeq {
 		return nil, 0, false, ErrCursorExpired
 	}
@@ -573,6 +610,9 @@ func (s *Store) apply(tx *sql.Tx, space string, by Account, c syncapi.Change) (s
 		if c.Secret != nil && !syncapi.HasSecret(c.Kind) {
 			return reject(syncapi.ErrInvalidRecord, "secret")
 		}
+		if f := invalidField(c.Kind, data); f != "" {
+			return reject(syncapi.ErrInvalidRecord, f)
+		}
 		for field, kind := range syncapi.RefFields {
 			raw, ok := data[field]
 			if !ok {
@@ -620,6 +660,16 @@ func (s *Store) apply(tx *sql.Tx, space string, by Account, c syncapi.Change) (s
 	}
 	if c.Deleted && !exists {
 		return reject(syncapi.ErrInvalidRecord, "deleted")
+	}
+	if c.Deleted {
+		// Deleting a key or credential a live record still names would leave that record unsavable in NextShell.
+		used, e := s.inUse(tx, space, c.Kind, c.ID)
+		if e != nil {
+			return res, e
+		}
+		if used {
+			return reject(syncapi.ErrBadReference, "id")
+		}
 	}
 	var seq int64
 	if e = tx.QueryRow("UPDATE spaces SET seq=seq+1 WHERE id=? RETURNING seq", space).Scan(&seq); e != nil {

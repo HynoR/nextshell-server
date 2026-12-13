@@ -57,7 +57,8 @@
       <input value="{{or .Host.Fingerprint "未记录"}}" readonly class="mono" aria-readonly="true">
       {{if .Host.Fingerprint}}<span class="check"><input type="checkbox" name="clear_fingerprint" value="1"> 清除（主机重装或换了密钥时）</span>{{else}}<span class="hint">第一次从网页终端连接时确认并记录。</span>{{end}}
     </label>
-    <label class="full">备注<textarea name="notes" rows="3" maxlength="4000">{{.Host.Notes}}</textarea></label>
+    <label class="full">备注<textarea name="notes" rows="3" maxlength="4000">
+{{.Host.Notes}}</textarea></label>
   </div>
   <div class="row">
     <button class="primary">保存</button>
