@@ -145,6 +145,11 @@ func (s *Store) DeleteAccount(name string) (Account, error) {
 	if _, e = tx.Exec("DELETE FROM spaces WHERE owner=?", a.ID); e != nil {
 		return a, e
 	}
+	// Its devices' tokens are remembered as revoked: a token the server does not know leaves the synced
+	// hosts on the device, since that is also what a panel that lost its database says.
+	if _, e = tx.Exec("INSERT OR IGNORE INTO revoked_tokens(verifier,at) SELECT verifier,? FROM devices WHERE account=?", stamp(s.Now()), a.ID); e != nil {
+		return a, e
+	}
 	if _, e = tx.Exec("DELETE FROM accounts WHERE id=?", a.ID); e != nil {
 		return a, e
 	}

@@ -816,6 +816,14 @@ func (s *Server) push(sp store.Space, v session, c syncapi.Change) (string, erro
 	if res[0].Error == syncapi.ErrBadReference {
 		return "引用的目录、密钥或凭据已经不在了，请重新选择。", nil
 	}
+	switch res[0].Error {
+	case syncapi.ErrFolderCycle:
+		return "不能把目录移到它自己的子目录里（可能是刚在 NextShell 里移动过）。", nil
+	case syncapi.ErrDuplicateName:
+		return "同一个上级目录里已经有同名的目录了，请换个名字。", nil
+	case syncapi.ErrTooLarge:
+		return "内容太大了（备注等字段合计不能超过 1 MiB），请精简后再保存。", nil
+	}
 	return "数据不合法（" + res[0].Field + "）。", nil
 }
 

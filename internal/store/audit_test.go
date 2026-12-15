@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -75,8 +76,12 @@ func TestDeleteAccount(t *testing.T) {
 	if _, e := s.DeleteAccount("bob"); e != nil {
 		t.Fatal(e)
 	}
-	if _, _, ok, _ := s.DeviceByToken(tok); ok {
-		t.Error("device still signs in")
+	// Revoked, not unknown: only then does the device forget the hosts it synced.
+	if d, a, ok, e := s.DeviceByToken(tok); !ok || !d.Revoked || a.ID != "" || e != nil {
+		t.Errorf("the deleted account's device: %+v %v %v", d, ok, e)
+	}
+	if _, _, ok, e := s.DeviceByToken(base64.RawURLEncoding.EncodeToString(make([]byte, 32))); ok || e != nil {
+		t.Errorf("an unknown token: %v %v", ok, e)
 	}
 	if _, _, ok, _ := s.Session(web); ok {
 		t.Error("web session still valid")

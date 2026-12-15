@@ -26,6 +26,8 @@ const schema = `
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,role TEXT NOT NULL,salt BLOB NOT NULL,hash BLOB NOT NULL,created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,name TEXT NOT NULL,verifier BLOB NOT NULL UNIQUE,created_at TEXT NOT NULL,seen_at TEXT NOT NULL DEFAULT '',revoked INTEGER NOT NULL DEFAULT 0);
+-- devices of deleted accounts: their tokens must still answer token_revoked, on which a device forgets what it synced
+CREATE TABLE IF NOT EXISTS revoked_tokens(verifier BLOB PRIMARY KEY,at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY,name TEXT NOT NULL,owner TEXT NOT NULL DEFAULT '',seq INTEGER NOT NULL DEFAULT 0,min_seq INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS viewers(space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,PRIMARY KEY(space,account));
 CREATE TABLE IF NOT EXISTS records(space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,kind TEXT NOT NULL,id TEXT NOT NULL,revision INTEGER NOT NULL,seq INTEGER NOT NULL,updated_at TEXT NOT NULL,updated_by TEXT NOT NULL,updated_by_name TEXT NOT NULL,deleted INTEGER NOT NULL DEFAULT 0,deleted_at TEXT NOT NULL DEFAULT '',body BLOB,PRIMARY KEY(space,kind,id));
@@ -265,7 +267,8 @@ func (s *Store) CreateDevice(account, name string) (token string, d Device, err 
 	return base64.RawURLEncoding.EncodeToString(raw), d, err
 }
 
-// DeviceByToken finds the device a bearer token belongs to.
+// DeviceByToken finds the device a bearer token belongs to. The device of a deleted account is gone,
+// but is still found as a revoked one (without an ID or account).
 func (s *Store) DeviceByToken(token string) (Device, Account, bool, error) {
 	raw, e := base64.RawURLEncoding.DecodeString(token)
 	if e != nil || len(raw) != 32 {
@@ -277,7 +280,8 @@ func (s *Store) DeviceByToken(token string) (Device, Account, bool, error) {
 	e = s.db.QueryRow("SELECT d.id,d.account,d.name,d.created_at,d.seen_at,d.revoked,a.name,a.role FROM devices d JOIN accounts a ON a.id=d.account WHERE d.verifier=?", sum[:]).
 		Scan(&d.ID, &d.Account, &d.Name, &d.CreatedAt, &d.SeenAt, &d.Revoked, &a.Name, &a.Role)
 	if errors.Is(e, sql.ErrNoRows) {
-		return d, a, false, nil
+		e = s.db.QueryRow("SELECT count(*)>0 FROM revoked_tokens WHERE verifier=?", sum[:]).Scan(&d.Revoked)
+		return d, a, d.Revoked, e
 	}
 	a.ID = d.Account
 	return d, a, e == nil, e
@@ -504,6 +508,11 @@ func (s *Store) Changes(space string, after int64, limit int) (out []syncapi.Rec
 	}
 	defer rows.Close()
 	out, cursor = []syncapi.Record{}, sp.Seq
+	// A page ends at limit records or about syncapi.PageBytes of data and secrets, whichever comes
+	// first, and always holds at least one record. Counting records alone let a page of large hosts
+	// (long notes) pass the clients' 8 MiB response limit: no device could then read the space in full,
+	// so new devices never got it and a device whose cursor expired lost it.
+	size := 0
 	for rows.Next() {
 		var r syncapi.Record
 		var seq int64
@@ -522,6 +531,11 @@ func (s *Store) Changes(space string, after int64, limit int) (out []syncapi.Rec
 			}
 			r.Data, r.Secret = b.Data, b.Secret
 		}
+		if len(out) > 0 && size+r.Size() > syncapi.PageBytes {
+			more = true
+			break
+		}
+		size += r.Size()
 		out = append(out, r)
 		cursor = seq
 	}
@@ -538,24 +552,42 @@ func (s *Store) Push(space string, by Account, changes []syncapi.Change) ([]sync
 }
 
 // PushVia is Push for changes made through via (ViaWeb, ViaSync); each applied change is logged.
+//
+// A folder may take a name that a later change of the same push gives up (a folder deleted and
+// created again, two folders swapping names): names are judged by how the push ends. Should that
+// later change not go through, the push is undone and made again without this allowance.
 func (s *Store) PushVia(space string, by Account, via string, changes []syncapi.Change) ([]syncapi.Result, int64, error) {
+	out, seq, settled, e := s.push(space, by, via, changes, true)
+	if e == nil && !settled {
+		out, seq, _, e = s.push(space, by, via, changes, false)
+	}
+	return out, seq, e
+}
+
+// push is one attempt at PushVia. ahead lets a folder take a name a later change gives up; settled
+// is false, and nothing is written, when such a name was not given up after all.
+func (s *Store) push(space string, by Account, via string, changes []syncapi.Change, ahead bool) (out []syncapi.Result, seq int64, settled bool, err error) {
 	tx, e := s.db.Begin()
 	if e != nil {
-		return nil, 0, e
+		return nil, 0, false, e
 	}
 	defer tx.Rollback()
 	label := ""
-	out := make([]syncapi.Result, 0, len(changes))
-	for _, c := range changes {
+	folders := &folderIndex{} // the space's folders, read once a folder change needs them
+	out = make([]syncapi.Result, 0, len(changes))
+	for i, c := range changes {
+		if ahead {
+			folders.later = changes[i+1:]
+		}
 		name := recordName(c.Data)
 		if c.Deleted {
 			if name, e = s.liveName(tx, space, c.Kind, c.ID); e != nil {
-				return nil, 0, e
+				return nil, 0, false, e
 			}
 		}
-		r, e := s.apply(tx, space, by, c)
+		r, e := s.apply(tx, space, by, c, folders)
 		if e != nil {
-			return nil, 0, e
+			return nil, 0, false, e
 		}
 		out = append(out, r)
 		if r.Status != syncapi.StatusOK {
@@ -563,7 +595,7 @@ func (s *Store) PushVia(space string, by Account, via string, changes []syncapi.
 		}
 		if label == "" {
 			if label, e = spaceLabel(tx, space); e != nil {
-				return nil, 0, e
+				return nil, 0, false, e
 			}
 		}
 		action := ActionUpdate
@@ -573,17 +605,19 @@ func (s *Store) PushVia(space string, by Account, via string, changes []syncapi.
 			action = ActionCreate
 		}
 		if e = s.audit(tx, by, AuditEntry{Via: via, Action: action, Space: label, Kind: c.Kind, Target: name}); e != nil {
-			return nil, 0, e
+			return nil, 0, false, e
 		}
 	}
-	var seq int64
-	if e = tx.QueryRow("SELECT seq FROM spaces WHERE id=?", space).Scan(&seq); e != nil {
-		return nil, 0, e
+	if !folders.settled() {
+		return nil, 0, false, nil
 	}
-	return out, seq, tx.Commit()
+	if e = tx.QueryRow("SELECT seq FROM spaces WHERE id=?", space).Scan(&seq); e != nil {
+		return nil, 0, false, e
+	}
+	return out, seq, true, tx.Commit()
 }
 
-func (s *Store) apply(tx *sql.Tx, space string, by Account, c syncapi.Change) (syncapi.Result, error) {
+func (s *Store) apply(tx *sql.Tx, space string, by Account, c syncapi.Change, folders *folderIndex) (syncapi.Result, error) {
 	res := syncapi.Result{Kind: c.Kind, ID: c.ID}
 	reject := func(code, field string) (syncapi.Result, error) {
 		res.Status, res.Error, res.Field = syncapi.StatusRejected, code, field
@@ -609,6 +643,9 @@ func (s *Store) apply(tx *sql.Tx, space string, by Account, c syncapi.Change) (s
 		}
 		if c.Secret != nil && !syncapi.HasSecret(c.Kind) {
 			return reject(syncapi.ErrInvalidRecord, "secret")
+		}
+		if c.Size() > syncapi.MaxRecord {
+			return reject(syncapi.ErrTooLarge, "data")
 		}
 		if f := invalidField(c.Kind, data); f != "" {
 			return reject(syncapi.ErrInvalidRecord, f)
@@ -661,6 +698,14 @@ func (s *Store) apply(tx *sql.Tx, space string, by Account, c syncapi.Change) (s
 	if c.Deleted && !exists {
 		return reject(syncapi.ErrInvalidRecord, "deleted")
 	}
+	if c.Kind == "folder" && !c.Deleted {
+		if code, field, e := s.folderFits(tx, space, c, folders); e != nil || code != "" {
+			if e != nil {
+				return res, e
+			}
+			return reject(code, field)
+		}
+	}
 	if c.Deleted {
 		// Deleting a key or credential a live record still names would leave that record unsavable in NextShell.
 		used, e := s.inUse(tx, space, c.Kind, c.ID)
@@ -692,6 +737,9 @@ func (s *Store) apply(tx *sql.Tx, space string, by Account, c syncapi.Change) (s
 ON CONFLICT(space,kind,id) DO UPDATE SET revision=excluded.revision,seq=excluded.seq,updated_at=excluded.updated_at,updated_by=excluded.updated_by,updated_by_name=excluded.updated_by_name,deleted=excluded.deleted,deleted_at=excluded.deleted_at,body=excluded.body`,
 		space, c.Kind, c.ID, rev, seq, now, by.ID, by.Name, c.Deleted, deletedAt, sealed); e != nil {
 		return res, e
+	}
+	if c.Kind == "folder" {
+		folders.applied(c)
 	}
 	res.Status, res.Revision = syncapi.StatusOK, rev
 	return res, nil
