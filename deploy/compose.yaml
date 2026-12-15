@@ -1,0 +1,17 @@
+services:
+  panel:
+    image: ghcr.io/hynor/nextshell-server:latest
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    volumes:
+      - data:/data      # 数据库
+      - config:/config  # 主密钥和证书：请另行备份
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  data:
+  config:

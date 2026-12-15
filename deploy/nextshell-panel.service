@@ -1,0 +1,29 @@
+# 安装（root）：
+#   useradd --system --home-dir /var/lib/nextshell-panel --shell /usr/sbin/nologin nextshell-panel
+#   install -d -m 700 -o nextshell-panel -g nextshell-panel /etc/nextshell-panel /var/lib/nextshell-panel
+#   cd /etc/nextshell-panel
+#   runuser -u nextshell-panel -- nextshell-panel keygen master.key
+#   runuser -u nextshell-panel -- nextshell-panel selfcert cert.pem key.pem    # 或放入自己的证书
+#   runuser -u nextshell-panel -- nextshell-panel user add alice --role admin \
+#       --data /var/lib/nextshell-panel --master-key /etc/nextshell-panel/master.key
+#   cp nextshell-panel.service /etc/systemd/system/ && systemctl enable --now nextshell-panel
+#   journalctl -u nextshell-panel    # 证书指纹
+[Unit]
+Description=NextShell Panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=nextshell-panel
+Group=nextshell-panel
+ExecStart=/usr/local/bin/nextshell-panel serve --data /var/lib/nextshell-panel --master-key /etc/nextshell-panel/master.key --listen :8443 --cert /etc/nextshell-panel/cert.pem --key /etc/nextshell-panel/key.pem
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/nextshell-panel
+ReadOnlyPaths=/etc/nextshell-panel
+
+[Install]
+WantedBy=multi-user.target

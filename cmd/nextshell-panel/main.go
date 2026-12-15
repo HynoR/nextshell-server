@@ -27,15 +27,20 @@ import (
 	"nextshell.dev/v2/syncapi"
 )
 
+// version is set by scripts/build.sh.
+var version = "dev"
+
 const usage = `nextshell-panel — NextShell 云 SSH 面板
 
   nextshell-panel keygen <主密钥文件>              生成主密钥（放在数据目录之外，丢了数据就打不开）
+  nextshell-panel selfcert <证书文件> <私钥文件> [域名或 IP …]   生成自签名证书
   nextshell-panel serve  [选项]                     启动服务
   nextshell-panel user add <账号> [--role member]   新建账号，密码从标准输入读
   nextshell-panel user passwd <账号>                改密码（该账号所有设备随之退出）
   nextshell-panel user role <账号> <admin|member>   改角色
   nextshell-panel user delete <账号> --yes          删除账号和它的私人空间
   nextshell-panel user list
+  nextshell-panel version
 
 公共选项：--data <目录>（默认 ./data）  --master-key <文件>（或环境变量 NEXTSHELL_PANEL_MASTER_KEY）
 serve 选项：--listen <地址>（默认 127.0.0.1:8443）  --cert <文件> --key <文件>
@@ -94,6 +99,11 @@ func run(args []string) error {
 	switch args[0] {
 	case "keygen":
 		return keygen(args[1:])
+	case "selfcert":
+		return selfcert(args[1:])
+	case "version", "--version":
+		fmt.Println("nextshell-panel", version)
+		return nil
 	case "serve":
 		return serve(args[1:])
 	case "user":
@@ -191,7 +201,7 @@ func serve(args []string) error {
 	if *cert != "" {
 		scheme = "https"
 	}
-	log.Printf("面板在 %s://%s/ ，Sync API v1 在 %s", scheme, *listen, syncapi.Prefix)
+	log.Printf("版本 %s，面板在 %s://%s/ ，Sync API v1 在 %s", version, scheme, *listen, syncapi.Prefix)
 	if *cert != "" {
 		if fp, e := certFingerprint(*cert, *key); e == nil {
 			log.Printf("证书指纹（SHA-256，自签名证书时填到 NextShell 的「证书指纹」）：%s", fp)

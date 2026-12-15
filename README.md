@@ -51,6 +51,36 @@
 - 设备令牌只存 SHA-256；账号密码用 scrypt。
 - 服务端能解开数据：它要校验引用、合并冲突、给网页面板用。这不是端到端加密，防的是数据文件或备份泄露。
 
+## 安装
+
+### Docker
+
+支持 amd64 和 arm64。第一次启动时自动生成主密钥和自签名证书（在 `config` 卷里），之后沿用。
+
+```bash
+curl -LO https://raw.githubusercontent.com/HynoR/nextshell-server/main/deploy/compose.yaml
+docker compose up -d
+docker compose exec panel nextshell-panel user add alice --role admin
+docker compose logs panel      # 证书指纹，填到 NextShell 里
+```
+
+- `data` 卷是数据库，`config` 卷是主密钥和证书。**两个卷都要备份，并分开存放**；丢了 `config` 里的 `master.key`，数据就解不开。
+- 用自己的证书：把 `cert.pem`、`key.pem` 放进 `config` 卷（uid 10001 可读）。
+- 换成本机目录挂载时，目录要归 uid 10001 所有。
+- 升级：`docker compose pull && docker compose up -d`。
+
+### 二进制
+
+[Releases](https://github.com/HynoR/nextshell-server/releases) 里有 Linux（amd64、arm64）和 macOS（arm64）的程序，静态编译，没有依赖。`SHA256SUMS` 用来校验。
+
+```bash
+curl -LO https://github.com/HynoR/nextshell-server/releases/latest/download/nextshell-panel-linux-amd64.tar.gz
+tar xzf nextshell-panel-linux-amd64.tar.gz
+sudo install -m 755 nextshell-panel-linux-amd64/nextshell-panel /usr/local/bin/
+```
+
+压缩包里的 `nextshell-panel.service` 是 systemd 单元，开头的注释写了怎么装。升级就是换掉程序再重启服务；升级前先备份数据目录。
+
 ## 用法
 
 ```bash
@@ -63,6 +93,7 @@ go build -o nextshell-panel ./cmd/nextshell-panel
 
 - 密码从终端或标准输入读，不出现在命令行参数里。
 - 不给证书时只能监听回环地址，由前面的反向代理提供 HTTPS。
+- 没有公网证书：`nextshell-panel selfcert cert.pem key.pem panel.example.com` 生成一张自签名证书。
 - 用自签名证书时，启动日志会打印证书指纹（SHA-256）：在 NextShell 里打开「使用自签名证书」，把它填进「证书指纹」。
 - 面向公网时，扫描器的 TLS 握手失败不写日志，免得淹没真正的错误。
 - 改密码会让该账号的所有设备退出登录。
@@ -73,13 +104,19 @@ go build -o nextshell-panel ./cmd/nextshell-panel
 
 ## 开发
 
-本仓库依赖 NextShell 仓库里的 `syncapi`（协议类型与客户端）和 `synctest`（一致性测试）。在 NextShell 发布这两个包之前，需要把 NextShell 检出在本仓库旁边（`../NextShell`）。
+本仓库依赖 NextShell 仓库里的 `syncapi`（协议类型与客户端）和 `synctest`（一致性测试）。在 NextShell 发布这两个包之前，需要把 NextShell 检出在本仓库旁边（`../NextShell`）。CI 和发布用的是 `.nextshell-ref` 里写的那个 NextShell 提交：用到了 NextShell 的新改动，先推送 NextShell，再更新这个文件。
 
 ```bash
 go test ./...
 ```
 
 `internal/api` 的 `TestConformance` 跑的就是 NextShell 客户端所依赖的同一套一致性测试。
+
+### 发布
+
+推送 `v*` 标签即可，例如 `git tag v0.1.0 && git push origin v0.1.0`：GitHub Actions 跑完测试后创建 Release，并把镜像推到 `ghcr.io/hynor/nextshell-server`。带连字符的版本（`v0.2.0-rc1`）发布为预发布版，不动 `latest`。
+
+本机构建同样的产物：`scripts/build.sh 0.1.0`，输出在 `dist/`。
 
 ## 许可
 
