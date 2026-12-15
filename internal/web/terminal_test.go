@@ -161,6 +161,9 @@ type termFixture struct {
 	host   string // connection ID in shared
 }
 
+// pageTimeout leaves a sign-in (scrypt, under -race on a slow CI machine) time to finish.
+const pageTimeout = 3 * time.Second
+
 func newTermFixture(t *testing.T) *termFixture {
 	st, e := store.Open(":memory:", make([]byte, 32))
 	if e != nil {
@@ -172,9 +175,9 @@ func newTermFixture(t *testing.T) *termFixture {
 	}
 	srv := New(st)
 	srv.Terminal.recheckPeriod = 50 * time.Millisecond
-	// A real http.Server with page timeouts far shorter than a session, as serve sets them.
+	// A real http.Server with page timeouts shorter than a session, as serve sets them.
 	ts := httptest.NewUnstartedServer(srv)
-	ts.Config.ReadTimeout, ts.Config.WriteTimeout = 400*time.Millisecond, 400*time.Millisecond
+	ts.Config.ReadTimeout, ts.Config.WriteTimeout = pageTimeout, pageTimeout
 	ts.Start()
 	t.Cleanup(ts.Close)
 	f := &termFixture{st: st, srv: srv, base: ts.URL, sshd: newSSHD(t)}
@@ -305,7 +308,7 @@ func TestTerminalTrustThenConnect(t *testing.T) {
 	w, _ = bob.dial(f.shared.ID, f.host, bob.csrf(), "")
 	w.until("ready", false)
 	w.until("你好", true)
-	time.Sleep(700 * time.Millisecond)
+	time.Sleep(pageTimeout + 300*time.Millisecond)
 	w.send("ping-123")
 	w.until("ping-123", true)
 	w.c.Write(w.ctx, websocket.MessageText, []byte(`{"type":"resize","cols":100,"rows":30}`))
