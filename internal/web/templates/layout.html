@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} · NextShell Panel</title>
-<link rel="stylesheet" href="/static/panel.css">
-<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-<script src="/static/panel.js" defer></script>
-{{if .Passkey}}<script src="/static/passkey.js" defer></script>{{end}}{{if .Turnstile}}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{{end}}
+<link rel="stylesheet" href="{{static "/static/panel.css"}}">
+<link rel="icon" href="{{static "/static/icon.svg"}}" type="image/svg+xml">
+<script src="{{static "/static/panel.js"}}" defer></script>
+{{if .Passkey}}<script src="{{static "/static/passkey.js"}}" defer></script>{{end}}{{if .Turnstile}}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{{end}}
 </head>
 {{if not .Bare}}<body class="app">
 {{template "sidebar" .}}

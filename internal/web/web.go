@@ -78,7 +78,7 @@ func New(st *store.Store) *Server {
 	rand.Read(s.flashKey)
 	s.tpl = template.Must(template.New("").Funcs(funcs).ParseFS(files, "templates/*.html"))
 	m := http.NewServeMux()
-	m.Handle("GET /static/", http.FileServerFS(files))
+	m.Handle("GET /static/", serveStatic())
 	m.HandleFunc("GET /login", s.loginPage)
 	m.HandleFunc("POST /login", s.login)
 	m.HandleFunc("GET /login/code", s.codePage)
@@ -421,6 +421,7 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request, to, kind, noti
 
 var funcs = template.FuncMap{
 	"icon":       icon,
+	"static":     static,
 	"num":        num,
 	"when":       when,
 	"day":        day,
