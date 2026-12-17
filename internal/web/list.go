@@ -121,7 +121,7 @@ func (l list) Hidden(except string) []param {
 	var out []param
 	q := l.values()
 	q.Del("page")
-	for _, k := range []string{"q", "folder", "need", "key", "cred", "proxy", "group", "who", "days", "size"} {
+	for _, k := range []string{"q", "folder", "need", "key", "cred", "proxy", "group", "who", "days", "fail", "size"} {
 		if k != except && q.Get(k) != "" {
 			out = append(out, param{k, q.Get(k)})
 		}
@@ -162,7 +162,7 @@ func (l list) Numbers() []int {
 func backTo(path, carried string, set ...param) string {
 	from, _ := url.ParseQuery(carried)
 	q := url.Values{}
-	for _, k := range []string{"q", "folder", "need", "key", "cred", "proxy", "group", "who", "days", "size", "page"} {
+	for _, k := range []string{"q", "folder", "need", "key", "cred", "proxy", "group", "who", "days", "fail", "size", "page"} {
 		if v := from.Get(k); v != "" && len(v) <= 500 {
 			q.Set(k, v)
 		}

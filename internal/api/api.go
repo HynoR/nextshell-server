@@ -12,25 +12,23 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
-	"nextshell.dev/panel/internal/authlimit"
+	"nextshell.dev/panel/internal/gate"
 	"nextshell.dev/panel/internal/store"
 	"nextshell.dev/v2/syncapi"
 )
 
-// Server is the Sync API over a store. Name is reported by /info.
+// Server is the Sync API over a store. Name is reported by /info. The command gives it and the web
+// panel the same Gate.
 type Server struct {
-	Store *store.Store
-	Name  string
+	*gate.Gate
+	Name string
 
-	// Logins throttles password checks; the command shares one with the web sign-in.
-	Logins *authlimit.Limiter
 	pushes sync.Mutex // one push at a time: CAS and seq are per space, and SQLite has one writer
 }
 
 func New(s *store.Store, name string) *Server {
-	return &Server{Store: s, Name: name, Logins: authlimit.New(func() time.Time { return s.Now() })}
+	return &Server{Gate: gate.New(s), Name: name}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -45,10 +43,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	switch {
 	case path == "/info" && r.Method == http.MethodGet:
-		reply(w, http.StatusOK, syncapi.Info{API: syncapi.API, Server: s.Name, Login: []string{"password"}})
+		s.info(w)
 		return
 	case path == "/auth/device" && r.Method == http.MethodPost:
 		s.login(w, r)
+		return
+	case path == "/auth/ticket" && r.Method == http.MethodPost:
+		s.loginTicket(w, r)
 		return
 	}
 	a, d, code, e := s.authenticate(r)
@@ -56,11 +57,27 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		internal(w, e)
 		return
 	}
+	ip := s.ClientIP(r)
 	if code != "" {
+		// Only a token that was sent can be refused; a request without one is a scanner or a person looking.
+		if r.Header.Get("Authorization") != "" {
+			reason := "令牌不认识"
+			if code == syncapi.ErrTokenRevoked {
+				reason = "设备已退出登录"
+			}
+			s.Log.Fail(store.LoginEntry{Kind: store.LoginSync, Account: a.ID, AccountName: a.Name, Reason: reason, Device: orNextShell(d.Name), IP: ip})
+		}
 		fail(w, http.StatusUnauthorized, code)
 		return
 	}
 	s.Store.TouchDevice(d.ID)
+	rec := &statusWriter{ResponseWriter: w}
+	w = rec
+	defer func() {
+		if rec.status >= http.StatusInternalServerError {
+			s.Log.Fail(store.LoginEntry{Kind: store.LoginSync, Account: a.ID, AccountName: a.Name, Reason: "服务器出错", Device: d.Name, IP: ip})
+		}
+	}()
 	switch {
 	case path == "/me" && r.Method == http.MethodGet:
 		reply(w, http.StatusOK, syncapi.Me{ID: a.ID, Name: a.Name, Role: a.Role})
@@ -69,6 +86,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 2 && parts[0] == "devices" && r.Method == http.MethodDelete:
 		s.revoke(w, a, parts[1])
 	case path == "/spaces" && r.Method == http.MethodGet:
+		// NextShell begins every round of syncing with this.
+		s.Log.Sync(a, d, ip, 1, 0)
 		s.listSpaces(w, a)
 	case path == "/spaces" && r.Method == http.MethodPost:
 		s.createSpace(w, r, a)
@@ -90,7 +109,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case parts[2] == "changes" && r.Method == http.MethodGet:
 			s.changes(w, r, a, sp)
 		case parts[2] == "records" && r.Method == http.MethodPost:
-			s.push(w, r, a, sp)
+			s.push(w, r, a, d, sp)
 		default:
 			fail(w, http.StatusNotFound, syncapi.ErrNotFound)
 		}
@@ -157,36 +176,203 @@ func (s *Server) authenticate(r *http.Request) (store.Account, store.Device, str
 	return a, d, "", nil
 }
 
+// statusWriter remembers the status a handler answered with.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (s *Server) info(w http.ResponseWriter) {
+	only, e := s.Store.BrowserOnly()
+	if e != nil {
+		internal(w, e)
+		return
+	}
+	ways := []string{syncapi.LoginPassword, syncapi.LoginBrowser}
+	if only {
+		ways = ways[1:]
+	}
+	reply(w, http.StatusOK, syncapi.Info{API: syncapi.API, Server: s.Name, Login: ways})
+}
+
+// Ways a device signs in, as the log names them.
+const (
+	byBrowser  = "浏览器"
+	byPassword = "账号密码"
+)
+
+func orNextShell(device string) string {
+	device = strings.TrimSpace(device)
+	if device == "" || len(device) > 200 {
+		return "NextShell" // as Store.CreateDevice has it
+	}
+	return device
+}
+
+// entry is a log entry for a sign-in as name; the name is kept only if it exists.
+func (s *Server) entry(r *http.Request, name, device string) store.LoginEntry {
+	e := store.LoginEntry{Kind: store.LoginDevice, Method: byPassword, Device: orNextShell(device), IP: s.ClientIP(r)}
+	a, ok, err := s.Store.AccountByName(name)
+	if err != nil {
+		log.Printf("sync api: %v", err)
+	}
+	if ok {
+		e.Account, e.AccountName = a.ID, a.Name
+	} else {
+		e.Unknown = true
+	}
+	return e
+}
+
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	only, e := s.Store.BrowserOnly()
+	if e != nil {
+		internal(w, e)
+		return
+	}
 	var l syncapi.DeviceLogin
-	if !decode(w, r, &l) {
+	if only {
+		json.NewDecoder(r.Body).Decode(&l) // for the log; whatever was sent, the answer is the same
+	} else if !decode(w, r, &l) {
+		return
+	}
+	device := "" // what it calls itself counts once the password was right: until then anyone may be typing
+	refused := func(reason string) {
+		le := s.entry(r, l.User, device)
+		le.Reason = reason
+		s.Log.Fail(le)
+	}
+	limited := func(retry int) {
+		w.Header().Set("Retry-After", strconv.Itoa(retry))
+		reply(w, http.StatusTooManyRequests, syncapi.Error{Code: syncapi.ErrRateLimited, RetryAfter: retry})
+	}
+	if only {
+		refused("只允许浏览器登录")
+		fail(w, http.StatusForbidden, syncapi.ErrBrowserOnly)
 		return
 	}
 	// Names that do not exist are counted too, or the limit would tell which ones do.
-	at, retry, _ := s.Logins.Begin(r.Context(), l.User)
+	at, retry, busy := s.Logins.Begin(r.Context(), l.User)
 	if at == nil {
-		w.Header().Set("Retry-After", strconv.Itoa(retry))
-		reply(w, http.StatusTooManyRequests, syncapi.Error{Code: syncapi.ErrRateLimited, RetryAfter: retry})
+		if !busy {
+			refused("尝试太多")
+		}
+		limited(retry)
 		return
 	}
-	a, ok, e := s.Store.CheckPassword(l.User, l.Password)
+	a, state, ok, e := s.Store.Authenticate(l.User, l.Password)
 	at.Done(e == nil && ok)
 	if e != nil {
 		internal(w, e)
 		return
 	}
 	if !ok {
+		refused("密码不对")
 		fail(w, http.StatusUnauthorized, syncapi.ErrBadCredentials)
 		return
 	}
-	tok, d, e := s.Store.CreateDevice(a.ID, l.DeviceName)
+	device = l.DeviceName
+	sec, e := s.Store.Security(a.ID)
+	if e != nil {
+		internal(w, e)
+		return
+	}
+	method := byPassword
+	if sec.TwoStep() {
+		if strings.TrimSpace(l.OTP) == "" { // asked for only now: not a failure
+			fail(w, http.StatusUnauthorized, syncapi.ErrOTPRequired)
+			return
+		}
+		by, retry, e := s.CheckCode(a.ID, l.OTP)
+		switch {
+		case e != nil:
+			internal(w, e)
+			return
+		case retry > 0:
+			refused("尝试太多")
+			limited(retry)
+			return
+		case by == "":
+			refused("验证码不对")
+			fail(w, http.StatusUnauthorized, syncapi.ErrOTPRequired)
+			return
+		}
+		method += "+" + by
+	}
+	s.signIn(w, r, a, state, l.DeviceName, method, syncapi.ErrBadCredentials)
+}
+
+func (s *Server) loginTicket(w http.ResponseWriter, r *http.Request) {
+	var l syncapi.TicketLogin
+	if !decode(w, r, &l) {
+		return
+	}
+	g, ok := s.Tickets.Redeem(l.Ticket, l.Verifier)
+	if !ok {
+		s.badTicket(w, r, g.Account, g.AccountName, g.Device)
+		return
+	}
+	// The name may have nothing to do with the sign-in any more, but the ID and the state do.
+	s.signIn(w, r, store.Account{ID: g.Account, Name: g.AccountName}, g.State, g.Device, byBrowser, syncapi.ErrBadTicket)
+}
+
+func (s *Server) badTicket(w http.ResponseWriter, r *http.Request, account, name, device string) {
+	s.Log.Fail(store.LoginEntry{Kind: store.LoginDevice, Method: byBrowser, Reason: "登录码无效", Account: account, AccountName: name, Device: orNextShell(device), IP: s.ClientIP(r)})
+	fail(w, http.StatusUnauthorized, syncapi.ErrBadTicket)
+}
+
+// signIn makes the device, unless the account has changed since the step that led here; that answers
+// with code stale.
+func (s *Server) signIn(w http.ResponseWriter, r *http.Request, a store.Account, state, device, method, stale string) {
+	tok, d, e := s.Store.CreateDeviceIn(state, a.ID, device)
+	if errors.Is(e, store.ErrStale) {
+		if stale == syncapi.ErrBadTicket {
+			s.badTicket(w, r, a.ID, a.Name, device)
+		} else {
+			fail(w, http.StatusUnauthorized, stale)
+		}
+		return
+	}
 	if e != nil {
 		internal(w, e)
 		return
 	}
 	// A device's token reads every space the account sees, secrets included: who let one in is logged.
-	s.audit(a, "device.login", d.Name, "")
+	s.Log.OK(store.LoginEntry{Kind: store.LoginDevice, Method: method, Account: a.ID, AccountName: a.Name, Device: d.Name, IP: s.ClientIP(r)})
 	reply(w, http.StatusOK, syncapi.DeviceToken{Token: tok, DeviceID: d.ID, Account: syncapi.Account{ID: a.ID, Name: a.Name}})
+}
+
+// logPush counts the changes a device got in, and logs the ones it did not: they stay unsynced until
+// someone does something about them. Conflicts are not failures, NextShell settles those itself.
+func (s *Server) logPush(r *http.Request, a store.Account, d store.Device, results []syncapi.Result) {
+	ip, done, rejected := s.ClientIP(r), 0, map[string]bool{}
+	for _, x := range results {
+		switch x.Status {
+		case syncapi.StatusOK:
+			done++
+		case syncapi.StatusRejected:
+			rejected[x.Error] = true
+		}
+	}
+	if done > 0 {
+		s.Log.Sync(a, d, ip, 0, done)
+	}
+	for code := range rejected {
+		s.Log.Fail(store.LoginEntry{Kind: store.LoginSync, Account: a.ID, AccountName: a.Name, Reason: "修改被拒绝", Detail: rejections[code], Device: d.Name, IP: ip})
+	}
+}
+
+var rejections = map[string]string{
+	syncapi.ErrInvalidRecord: "数据不合法",
+	syncapi.ErrBadReference:  "引用的内容不存在，或还在被使用",
+	syncapi.ErrTooLarge:      "内容太大",
+	syncapi.ErrFolderCycle:   "目录套进了自己",
+	syncapi.ErrDuplicateName: "同名目录已存在",
 }
 
 func (s *Server) listDevices(w http.ResponseWriter, a store.Account, cur store.Device) {
@@ -232,7 +418,7 @@ func (s *Server) revoke(w http.ResponseWriter, a store.Account, id string) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// audit logs a device's sign-in or sign-out; a failure to log is reported but does not undo it.
+// audit logs a device being signed out; a failure to log is reported but does not undo it.
 func (s *Server) audit(by store.Account, action, device, detail string) {
 	if e := s.Store.Audit(by, store.AuditEntry{Via: store.ViaSync, Action: action, Target: device, Detail: detail}); e != nil {
 		log.Printf("api: audit %s: %v", action, e)
@@ -437,7 +623,7 @@ func (s *Server) changes(w http.ResponseWriter, r *http.Request, a store.Account
 	reply(w, http.StatusOK, syncapi.Changes{Records: recs, Cursor: cur, More: more})
 }
 
-func (s *Server) push(w http.ResponseWriter, r *http.Request, a store.Account, sp store.Space) {
+func (s *Server) push(w http.ResponseWriter, r *http.Request, a store.Account, d store.Device, sp store.Space) {
 	ok, e := s.visible(a, sp)
 	if e != nil {
 		internal(w, e)
@@ -466,5 +652,6 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request, a store.Account, s
 		internal(w, e)
 		return
 	}
+	s.logPush(r, a, d, results)
 	reply(w, http.StatusOK, syncapi.PushResult{Results: results, Cursor: cursor(seq)})
 }

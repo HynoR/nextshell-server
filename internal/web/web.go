@@ -23,8 +23,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"nextshell.dev/panel/internal/authlimit"
+	"nextshell.dev/panel/internal/gate"
+	"nextshell.dev/panel/internal/shelf"
 	"nextshell.dev/panel/internal/store"
+	"nextshell.dev/panel/internal/turnstile"
 	"nextshell.dev/v2/syncapi"
 )
 
@@ -35,13 +37,26 @@ const cookieName = "nsp_session"
 
 // Server serves the web panel.
 type Server struct {
-	Store *store.Store
-	tpl   *template.Template
-	mux   *http.ServeMux
+	*gate.Gate // the command shares one with the Sync API
+	tpl        *template.Template
+	mux        *http.ServeMux
 
-	// Logins throttles password checks; the command shares one with the Sync API.
-	Logins   *authlimit.Limiter
 	flashKey []byte // signs the notice a redirect carries, so a link cannot put words on a page
+
+	// PublicURL is where browsers open the panel (--public-url), for passkeys; nil goes by the request.
+	PublicURL *url.URL
+	Human     *turnstile.Verifier
+
+	// Steps begun and not finished, in memory.
+	pending    *shelf.Shelf[pendingLogin]    // right password, second step to come
+	challenges *shelf.Shelf[challenge]       // passkey ceremonies
+	strangers  *shelf.Shelf[challenge]       // those of sign-ins with a passkey alone, which anyone can begin
+	handoffs   *shelf.Shelf[handoff]         // sign-ins allowed for a NextShell, by handoffID
+	setups     *shelf.Shelf[setup]           // authenticator apps not confirmed yet, by session
+	codes      *shelf.Shelf[[]string]        // recovery codes just issued, to be shown, by session
+	adding     *shelf.Shelf[bool]            // sessions that proved who they are in order to add a passkey
+	candidates *shelf.Shelf[store.Turnstile] // Turnstile keys an admin is trying out, by session
+	skipped    throttle                      // for the service log: Cloudflare did not answer
 
 	Terminal TerminalConfig
 	terms    terminals
@@ -49,14 +64,34 @@ type Server struct {
 }
 
 func New(st *store.Store) *Server {
-	s := &Server{Store: st, Logins: authlimit.New(func() time.Time { return st.Now() }), flashKey: make([]byte, 32), Terminal: defaultTerminal(), terms: terminals{open: map[string]int{}}}
+	now := func() time.Time { return st.Now() }
+	s := &Server{Gate: gate.New(st), flashKey: make([]byte, 32), Human: turnstile.New(), Terminal: defaultTerminal(), terms: terminals{open: map[string]int{}},
+		pending:    shelf.New[pendingLogin](now, pendingLife, 10000, 5),
+		challenges: shelf.New[challenge](now, 5*time.Minute, 10000, 5),
+		strangers:  shelf.New[challenge](now, 5*time.Minute, 10000, 5),
+		handoffs:   shelf.New[handoff](now, gate.TicketLife, 10000, 10),
+		setups:     shelf.New[setup](now, 10*time.Minute, 10000, 5),
+		codes:      shelf.New[[]string](now, 10*time.Minute, 10000, 5),
+		adding:     shelf.New[bool](now, 5*time.Minute, 10000, 5),
+		candidates: shelf.New[store.Turnstile](now, 10*time.Minute, 1000, 5),
+	}
 	rand.Read(s.flashKey)
 	s.tpl = template.Must(template.New("").Funcs(funcs).ParseFS(files, "templates/*.html"))
 	m := http.NewServeMux()
 	m.Handle("GET /static/", http.FileServerFS(files))
 	m.HandleFunc("GET /login", s.loginPage)
 	m.HandleFunc("POST /login", s.login)
+	m.HandleFunc("GET /login/code", s.codePage)
+	m.HandleFunc("POST /login/code", s.loginCode)
+	m.HandleFunc("POST /login/passkey", s.loginPasskey)
+	m.HandleFunc("POST /login/passkey/options", s.loginPasskeyOptions)
+	m.HandleFunc("POST /login/code/passkey", s.codePasskey)
+	m.HandleFunc("POST /login/code/passkey/options", s.codePasskeyOptions)
 	m.HandleFunc("POST /logout", s.auth(s.logout))
+	m.HandleFunc("GET /connect", s.connectPage)
+	m.HandleFunc("POST /connect", s.auth(s.connect))
+	m.HandleFunc("POST /connect/passkey/options", s.auth(s.connectPasskeyOptions))
+	m.HandleFunc("GET /connect/done", s.auth(s.connectDone))
 	m.HandleFunc("GET /{$}", s.auth(s.home))
 	m.HandleFunc("GET /s/{space}", s.auth(s.spacePage))
 	m.HandleFunc("GET /s/{space}/hosts/new", s.auth(s.hostPage))
@@ -97,13 +132,30 @@ func New(st *store.Store) *Server {
 	m.HandleFunc("GET /me", s.auth(s.mePage))
 	m.HandleFunc("GET /me/password", s.auth(s.mePage))
 	m.HandleFunc("POST /me/password", s.auth(s.myPassword))
+	m.HandleFunc("GET /me/security", s.auth(s.provePage))
+	m.HandleFunc("POST /me/security", s.auth(s.changeSecurity))
+	m.HandleFunc("POST /me/security/passkey/options", s.auth(s.provePasskeyOptions))
+	m.HandleFunc("GET /me/totp", s.auth(s.mePage))
+	m.HandleFunc("POST /me/totp", s.auth(s.confirmTOTP))
+	m.HandleFunc("GET /me/codes", s.auth(s.mePage))
+	m.HandleFunc("GET /me/passkey", s.auth(s.mePage))
+	m.HandleFunc("POST /me/passkey", s.auth(s.addPasskey))
+	m.HandleFunc("POST /me/passkey/options", s.auth(s.addPasskeyOptions))
 	m.HandleFunc("POST /me/devices/{id}/revoke", s.auth(s.revokeDevice))
 	m.HandleFunc("GET /admin/accounts", s.admin(s.accountsPage))
 	m.HandleFunc("POST /admin/accounts", s.admin(s.addAccount))
 	m.HandleFunc("POST /admin/accounts/{name}/role", s.admin(s.setRole))
 	m.HandleFunc("POST /admin/accounts/{name}/password", s.admin(s.resetPassword))
 	m.HandleFunc("POST /admin/accounts/{name}/delete", s.admin(s.deleteAccount))
+	m.HandleFunc("POST /admin/accounts/{name}/reset-2fa", s.admin(s.resetSecurity))
+	m.HandleFunc("POST /admin/accounts/{name}/reset-2fa/passkey/options", s.admin(s.resetPasskeyOptions))
 	m.HandleFunc("GET /admin/log", s.admin(s.auditPage))
+	m.HandleFunc("GET /admin/logins", s.admin(s.loginLogPage))
+	m.HandleFunc("GET /admin/security", s.admin(s.securityPage))
+	m.HandleFunc("POST /admin/security/turnstile", s.admin(s.tryTurnstile))
+	m.HandleFunc("POST /admin/security/turnstile/on", s.admin(s.turnstileOn))
+	m.HandleFunc("POST /admin/security/turnstile/off", s.admin(s.turnstileOff))
+	m.HandleFunc("POST /admin/security/nextshell", s.admin(s.setBrowserOnly))
 	m.HandleFunc("GET /admin/spaces", s.admin(s.spacesPage))
 	m.HandleFunc("POST /admin/spaces", s.admin(s.createSpace))
 	m.HandleFunc("GET /admin/spaces/{space}", s.admin(s.spaceAdminPage))
@@ -116,7 +168,7 @@ func New(st *store.Store) *Server {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("Content-Security-Policy", csp("", ""))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Frame-Options", "DENY")
@@ -156,6 +208,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rec.status >= 400 && r.Pattern != "" {
 		log.Printf("web: %s → %d", r.Pattern, rec.status)
 	}
+}
+
+// csp is the policy of the panel's pages: its own files and nothing else. more is added to script-src,
+// rest at the end.
+func csp(more, rest string) string {
+	return "default-src 'none'; style-src 'self'; script-src 'self'" + more + "; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" + rest
 }
 
 // statusWriter remembers the status a handler answered with.
@@ -275,59 +333,6 @@ func secure(r *http.Request) bool {
 	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
-func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
-	s.render(w, r, http.StatusOK, "login", session{}, page{Title: "登录", Next: safeNext(r.URL.Query().Get("next"))})
-}
-
-// safeNext keeps a redirect after login on this site.
-func safeNext(n string) string {
-	if !strings.HasPrefix(n, "/") || strings.HasPrefix(n, "//") || strings.HasPrefix(n, "/\\") {
-		return "/"
-	}
-	return n
-}
-
-func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	name, pw, next := strings.TrimSpace(r.PostFormValue("user")), r.PostFormValue("password"), safeNext(r.PostFormValue("next"))
-	fail := func(status int, msg string) {
-		s.render(w, r, status, "login", session{}, page{Title: "登录", Error: msg, Next: next, Form: map[string]string{"user": name}})
-	}
-	at, _, busy := s.Logins.Begin(r.Context(), name)
-	if at == nil {
-		if busy {
-			fail(http.StatusTooManyRequests, "服务器正忙，请稍后再试")
-		} else {
-			fail(http.StatusTooManyRequests, "尝试次数太多，请一分钟后再试")
-		}
-		return
-	}
-	a, ok, e := s.Store.CheckPassword(name, pw)
-	at.Done(e == nil && ok)
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	if !ok {
-		fail(http.StatusUnauthorized, "账号或密码不对")
-		return
-	}
-	tok, _, e := s.Store.CreateSession(a.ID)
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: tok, Path: "/", HttpOnly: true, Secure: secure(r),
-		SameSite: http.SameSiteStrictMode, MaxAge: int(store.SessionLife.Seconds())})
-	http.Redirect(w, r, next, http.StatusSeeOther)
-}
-
-func (s *Server) logout(w http.ResponseWriter, r *http.Request, v session) {
-	s.Store.DeleteSession(v.token)
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", HttpOnly: true, Secure: secure(r), SameSite: http.SameSiteStrictMode, MaxAge: -1})
-	http.SetCookie(w, &http.Cookie{Name: placeCookie, Value: "", Path: "/", HttpOnly: true, Secure: secure(r), SameSite: http.SameSiteStrictMode, MaxAge: -1})
-	http.Redirect(w, r, "/login", http.StatusSeeOther)
-}
-
 // Rendering.
 
 type page struct {
@@ -336,6 +341,9 @@ type page struct {
 	Nav                                 nav
 	Form                                map[string]string
 	Data                                any
+	Bare                                bool   // no sidebar, although someone is signed in
+	Passkey                             bool   // the page has passkey buttons
+	Turnstile                           string // the site key of the widget on the page
 }
 
 type view struct {
@@ -351,7 +359,19 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 	if p.Error == "" && s.signed(q, "err") {
 		p.Error = q.Get("err")
 	}
-	if v.Account.ID != "" {
+	p.Bare = p.Bare || v.Account.ID == ""
+	// What these two need beyond the panel's own files is allowed on the pages that have them only.
+	more, rest := "", ""
+	if p.Passkey {
+		rest = "; connect-src 'self'" // the script fetches the challenge
+	}
+	if p.Turnstile != "" {
+		more, rest = " "+turnstile.Origin, rest+"; frame-src "+turnstile.Origin
+	}
+	if more+rest != "" {
+		w.Header().Set("Content-Security-Policy", csp(more, rest))
+	}
+	if !p.Bare {
 		var e error
 		if p.Nav, e = s.nav(r, v); e != nil {
 			s.internal(w, e)
@@ -400,10 +420,12 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request, to, kind, noti
 }
 
 var funcs = template.FuncMap{
-	"icon": icon,
-	"num":  num,
-	"when": when,
-	"add":  func(a, b int) int { return a + b },
+	"icon":       icon,
+	"num":        num,
+	"when":       when,
+	"day":        day,
+	"add":        func(a, b int) int { return a + b },
+	"pathescape": url.PathEscape,
 	"dict": func(kv ...any) map[string]any { // several values for one template
 		m := map[string]any{}
 		for i := 0; i+1 < len(kv); i += 2 {
@@ -459,7 +481,10 @@ var funcs = template.FuncMap{
 		}
 		return "员工"
 	},
-	"auditText": auditText,
+	"auditText":   auditText,
+	"loginWho":    loginWho,
+	"loginText":   loginText,
+	"loginResult": loginResult,
 	"viaName": func(v string) string {
 		return map[string]string{store.ViaSync: "NextShell", store.ViaWeb: "网页", store.ViaCLI: "服务器命令行"}[v]
 	},
@@ -1022,66 +1047,6 @@ func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request, v session)
 	s.done(w, r, to, "已删除目录 "+f.Name)
 }
 
-// My account.
-
-type meData struct {
-	Devices []store.Device
-}
-
-func (s *Server) mePage(w http.ResponseWriter, r *http.Request, v session) {
-	s.showMe(w, r, v, http.StatusOK, "")
-}
-
-func (s *Server) showMe(w http.ResponseWriter, r *http.Request, v session, status int, msg string) {
-	ds, e := s.Store.Devices(v.Account.ID)
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	s.render(w, r, status, "me", v, page{Title: "我的账号", Section: "me", Error: msg, Data: meData{ds}})
-}
-
-func (s *Server) myPassword(w http.ResponseWriter, r *http.Request, v session) {
-	if _, ok, e := s.Store.CheckPassword(v.Account.Name, r.PostFormValue("current")); e != nil || !ok {
-		if e != nil {
-			s.internal(w, e)
-			return
-		}
-		s.showMe(w, r, v, http.StatusBadRequest, "当前密码不对，密码没有修改")
-		return
-	}
-	pw := r.PostFormValue("password")
-	if pw != r.PostFormValue("confirm") {
-		s.showMe(w, r, v, http.StatusBadRequest, "两次输入的新密码不一致")
-		return
-	}
-	if e := s.Store.SetPassword(v.Account.Name, pw); e != nil {
-		s.showMe(w, r, v, http.StatusBadRequest, e.Error())
-		return
-	}
-	s.audit(v, "account.password", "", v.Account.Name, "")
-	// Changing a password signs everything out, this browser included.
-	s.done(w, r, "/login", "密码已修改，请重新登录；NextShell 里也需要重新登录")
-}
-
-func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request, v session) {
-	d, ok, e := s.Store.Device(r.PathValue("id"))
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	if !ok || d.Account != v.Account.ID {
-		s.refuse(w, r, "/me", "找不到这台设备")
-		return
-	}
-	if e = s.Store.RevokeDevice(d.ID); e != nil {
-		s.internal(w, e)
-		return
-	}
-	s.audit(v, "device.revoke", "", d.Name, "")
-	s.done(w, r, "/me", "已让「"+d.Name+"」退出登录")
-}
-
 var placeholderRE = regexp.MustCompile(`\[#[A-Za-z0-9_]+\]`)
 
 var kindNames = map[string]string{"connection": "主机", "folder": "目录", "key": "密钥", "credential": "凭据", "proxy": "代理", "command": "命令"}
@@ -1108,6 +1073,28 @@ func auditText(e store.AuditEntry) string {
 		return "修改" + t + "的密码"
 	case "account.delete":
 		return "删除账号" + t
+	case "account.reset-2fa":
+		return "清除" + t + "的两步验证"
+	case "2fa.on":
+		return "开启验证器 App"
+	case "2fa.off":
+		return "关闭验证器 App"
+	case "2fa.codes":
+		return "换恢复码"
+	case "2fa.require":
+		return "打开「密码登录必须两步验证」"
+	case "2fa.unrequire":
+		return "关掉「密码登录必须两步验证」"
+	case "passkey.add":
+		return "添加 passkey" + t
+	case "passkey.delete":
+		return "移除 passkey" + t
+	case "turnstile.on":
+		return "开启人机验证"
+	case "turnstile.off":
+		return "关闭人机验证"
+	case "nextshell.login":
+		return "修改 NextShell 的登录方式"
 	case "space.create":
 		return "新建共享空间"
 	case "space.rename":

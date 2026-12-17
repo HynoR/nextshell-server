@@ -53,11 +53,12 @@ button, .button, select { display: inline-flex; align-items: center; justify-con
   border-radius: 7px; background: var(--surface); white-space: nowrap; cursor: pointer; }
 button:hover, .button:hover { background: var(--hover); }
 button:disabled { opacity: .5; cursor: not-allowed; background: none; }
-input:not([type=checkbox]), textarea, label select { width: 100%; min-width: 0; min-height: 32px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); padding: 0 9px; }
+input:not([type=checkbox]):not([type=radio]), textarea, label select { width: 100%; min-width: 0; min-height: 32px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); padding: 0 9px; }
 textarea { padding: 7px 9px; resize: vertical; display: block; }
 input.mono, textarea.mono { font-family: var(--mono); font-size: 12px; }
 input[type=file] { padding: 5px 9px; }
 ::file-selector-button { font: inherit; height: 24px; margin-right: 8px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--hover); color: inherit; cursor: pointer; }
+input[type=radio] { accent-color: var(--accent); margin: 3px 0 0; width: 14px; height: 14px; flex: none; }
 input[type=checkbox] { accent-color: var(--accent); margin: 0; vertical-align: middle; width: 14px; height: 14px; flex: none; }
 ::placeholder { color: var(--muted); opacity: .8; }
 .primary, .primary:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
@@ -207,6 +208,7 @@ dd .box { max-height: 40vh; overflow: auto; }
 .reveal { margin-top: 8px; }
 .reveal[open] > summary { margin-bottom: 10px; }
 .reveal summary { display: inline-flex; }
+.reveal > p + form { margin-top: 10px; }
 .fields { display: flex; flex-direction: column; gap: 14px; }
 .fields label, .grid label, .sections fieldset > label, .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); min-width: 0; }
 .fields label > *, .grid label > *, .field > *, .sections fieldset > label > * { font-size: 13px; color: var(--text); }
@@ -240,6 +242,49 @@ label.check, .fields label.check, .grid label.check { flex-direction: row; align
 .login h1 { margin-top: 12px; }
 .login .fields { margin-top: 20px; padding: 20px; text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
 .login button { height: 34px; }
+
+.login .fields-in { display: flex; flex-direction: column; gap: 14px; }
+.login .fields .button { height: 34px; }
+.login .fields p { font-size: 13px; }
+.fields p[data-passkey-hint] { font-size: 12px; text-align: center; color: var(--danger); }
+.fields .code { font: 600 22px/1 var(--mono); letter-spacing: .3em; text-align: center; height: 46px; padding-left: .3em; }
+.alt { display: flex; justify-content: center; gap: 16px; margin-top: 14px; font-size: 13px; }
+.as-link, .as-link:hover { border: 0; background: none; color: var(--accent); font-weight: 400; }
+.as-link:hover { text-decoration: underline; }
+.or { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+.or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.who { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; background: var(--hover); overflow-wrap: anywhere; }
+.who small { display: block; }
+.who .i { width: 20px; height: 20px; color: var(--accent); }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.turnstile { min-height: 65px; }
+html:not(.js) .js-only { display: none; }
+
+/* Cards of settings: a line each, what it is on the left, what to do about it on the right. */
+.card { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.set { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+.card > :last-child, .card > form:last-child > .set:last-child { border-bottom: 0; }
+.set small { display: block; }
+.set .cut { display: block; }
+.set.keys > input { width: 44%; flex: none; }
+.sw { width: 34px; height: 20px; padding: 0; border: 0; border-radius: 10px; background: var(--line); position: relative; flex: none; display: block; }
+.sw:hover { background: color-mix(in srgb, var(--muted) 45%, var(--line)); }
+.sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; }
+.sw.on, .sw.on:hover { background: var(--accent); }
+.sw.on::after { left: auto; right: 2px; }
+.sw[aria-disabled], .sw[aria-disabled]:hover { opacity: .6; }
+.sw:not(.on)[aria-disabled]:hover { background: var(--line); }
+.rad { display: flex; gap: 9px; align-items: flex-start; padding: 10px 14px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.rad small { display: block; }
+.after { margin-top: 8px; }
+.steps { margin: 0; padding-left: 18px; display: grid; gap: 14px; }
+.steps small { display: block; }
+.steps .box, .steps .pair { margin-top: 8px; }
+.steps .mono { overflow-wrap: anywhere; }
+.qr { display: block; width: 150px; height: 150px; margin: 8px 0; border: 1px solid var(--line); border-radius: 8px; image-rendering: pixelated; }
+.box.codes { display: grid; grid-template-columns: max-content max-content; gap: 2px 24px; font-family: var(--mono); font-size: 12px; }
+.codes + .pair, .codes ~ p { margin-top: 10px; }
+.drawer > p + .codes, .drawer > p + .fields { margin-top: 14px; }
 
 .toast { position: fixed; z-index: 9; bottom: 18px; left: 50%; transform: translateX(-50%); padding: 8px 14px; border-radius: 8px; background: var(--text); color: var(--bg); pointer-events: none; animation: toast 5s forwards; }
 .toast.bad { background: var(--danger); }
@@ -301,6 +346,8 @@ label.check, .fields label.check, .grid label.check { flex-direction: row; align
   .facts dd { margin-bottom: 12px; }
   .pager { flex-wrap: wrap; padding: 8px 12px; gap: 8px; }
   .pager .number, .pager i { display: none; }
+  .set.keys { flex-wrap: wrap; }
+  .set.keys > input, .set.keys > .grow { width: 100%; flex: 1 0 100%; }
   input:not([type=checkbox]), textarea, textarea.mono, input.mono, select, .fields label > input, .grid label > input { font-size: 16px; } /* iOS zooms in on smaller ones */
 }
 

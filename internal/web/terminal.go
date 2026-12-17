@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -221,14 +220,6 @@ type notice struct {
 	CanTrust    bool   `json:"canTrust,omitempty"`
 }
 
-func clientIP(r *http.Request) string {
-	h, _, e := net.SplitHostPort(r.RemoteAddr)
-	if e != nil {
-		return r.RemoteAddr
-	}
-	return h
-}
-
 func (s *Server) terminalSocket(w http.ResponseWriter, r *http.Request, v session) {
 	sp, ok, e := s.Store.Space(r.PathValue("space"))
 	if e == nil && ok {
@@ -302,7 +293,7 @@ func (s *Server) terminalSocket(w http.ResponseWriter, r *http.Request, v sessio
 	settles = append(settles, func() { s.terms.give(v.Account.ID) })
 
 	entry, e := s.Store.TerminalStarted(store.TerminalEntry{Account: v.Account.ID, AccountName: v.Account.Name,
-		Space: spaceName(sp), Host: h.Name, Address: t.Address(), Client: clientIP(r)})
+		Space: spaceName(sp), Host: h.Name, Address: t.Address(), Client: s.ClientIP(r)})
 	if e != nil {
 		finish(notice{Type: "error", Message: "写终端记录失败，没有连接"})
 		return

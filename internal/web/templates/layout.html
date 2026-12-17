@@ -7,8 +7,9 @@
 <link rel="stylesheet" href="/static/panel.css">
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <script src="/static/panel.js" defer></script>
+{{if .Passkey}}<script src="/static/passkey.js" defer></script>{{end}}{{if .Turnstile}}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{{end}}
 </head>
-{{if .Account.ID}}<body class="app">
+{{if not .Bare}}<body class="app">
 {{template "sidebar" .}}
 <main>
 {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
@@ -50,6 +51,7 @@
 <a href="/admin/spaces"{{if eq $on "spaces"}} aria-current="page"{{end}}>{{icon "space"}}<span class="grow">共享空间</span><em>{{num .Shared}}</em></a>
 <a href="/admin/accounts"{{if eq $on "accounts"}} aria-current="page"{{end}}>{{icon "user"}}<span class="grow">账号</span><em>{{num .Accounts}}</em></a>
 <a href="/admin/log"{{if eq $on "log"}} aria-current="page"{{end}}>{{icon "log"}}<span class="grow">记录</span></a>
+<a href="/admin/security"{{if eq $on "security"}} aria-current="page"{{end}}>{{icon "shield"}}<span class="grow">登录安全</span></a>
 {{end}}{{end}}
 <div class="me">
   <a href="/me"{{if eq $on "me"}} aria-current="page"{{end}} title="我的账号">{{icon "user"}}<span class="grow">{{.Account.Name}}</span><em>{{roleName .Account.Role}}</em></a>

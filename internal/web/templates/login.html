@@ -3,11 +3,47 @@
   <b class="logo" aria-hidden="true">›_</b>
   <h1>NextShell Panel</h1>
   <p class="muted">团队共用的服务器清单</p>
-  <form method="post" action="/login" class="fields">
+  <div class="fields">
+  <form method="post" action="/login" class="fields-in">
     <input type="hidden" name="next" value="{{.Next}}">
-    <label>账号<input name="user" autocomplete="username" required autofocus value="{{index .Form "user"}}"></label>
+    <label>账号<input name="user" autocomplete="username" required autofocus value="{{.Data.User}}"></label>
     <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+    {{template "turnstile" .}}
     <button class="primary">登录</button>
   </form>
+  {{if .Passkey}}<form method="post" action="/login/passkey" class="fields-in js-only">
+    <div class="or">或</div>
+    <input type="hidden" name="next" value="{{.Next}}">
+    {{template "passkey-button" (dict "URL" "/login/passkey/options" "Text" "用 passkey 登录")}}
+  </form>{{end}}
+  </div>
 </section>
 {{template "bottom" .}}{{end}}
+
+{{/* Cloudflare's script finds the div, fills it, and adds the token to the form. */}}
+{{define "turnstile"}}{{if .Turnstile}}<div class="turnstile"><div class="cf-turnstile" data-sitekey="{{.Turnstile}}" data-size="flexible" data-language="zh-cn"></div><p class="hint" data-turnstile-hint hidden>人机验证加载不出来：浏览器要能访问 challenges.cloudflare.com。</p><noscript><p class="hint">人机验证要打开 JavaScript 才能用。</p></noscript></div>{{end}}{{end}}
+
+{{/* A button that asks the browser for a passkey, puts its answer into the form's credential field and sends the form. */}}
+{{define "passkey-button"}}<input type="hidden" name="credential"><button type="button" data-passkey="{{.URL}}">{{icon "finger"}}{{.Text}}</button><p class="hint" data-passkey-hint hidden></p>{{end}}
+
+{{define "code"}}{{template "top" .}}{{$next := .Next}}{{with .Data}}
+<section class="login">
+  <b class="logo" aria-hidden="true">›_</b>
+  <h1>两步验证</h1>
+  <p class="muted">{{.Account}}，{{if .App}}打开验证器 App 查看{{else if .Recovery}}输入一个保存过的恢复码{{else}}用 passkey 确认是你{{end}}</p>
+  <div class="fields">
+  {{if or .App .Recovery}}<form method="post" action="/login/code" class="fields-in">
+    <input type="hidden" name="next" value="{{$next}}">
+    {{if .App}}<label>6 位验证码<input name="code" class="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required autofocus></label>
+    {{else}}<input type="hidden" name="recovery" value="1"><label>恢复码<input name="code" class="mono" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="40" placeholder="xxxx-xxxx" required autofocus><span class="hint">每个只能用一次。</span></label>{{end}}
+    <button class="primary">继续</button>
+  </form>{{end}}
+  {{if .ByPasskey}}<form method="post" action="/login/code/passkey" class="fields-in">
+    <input type="hidden" name="next" value="{{$next}}">
+    {{template "passkey-button" (dict "URL" "/login/code/passkey/options" "Text" (or (and .App "改用 passkey") (and .Recovery "改用 passkey") "用 passkey 继续"))}}
+    <noscript><p class="hint">用 passkey 要打开 JavaScript。</p></noscript>
+  </form>{{else if .NoPasskeyBecause}}<p class="hint">不能用 passkey：{{.NoPasskeyBecause}}</p>{{end}}
+  </div>
+  <div class="alt">{{if .App}}<a class="link" href="/login/code?recovery=1&amp;next={{$next}}">用恢复码</a>{{else if not .Recovery}}<a class="link" href="/login/code?recovery=1&amp;next={{$next}}">用恢复码</a>{{else}}<a class="link" href="/login/code?next={{$next}}">不用恢复码</a>{{end}}<a class="link" href="/login?next={{$next}}">换个账号</a></div>
+</section>
+{{end}}{{template "bottom" .}}{{end}}

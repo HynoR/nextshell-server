@@ -394,7 +394,7 @@ func TestOldKeyAddressesAndReadOnlyDrawers(t *testing.T) {
 	al.login("alice", "alice-password")
 	at := "/s/" + ops.ID
 	al.post(at+"/keys", url.Values{"csrf": {al.csrf()}, "name": {"deploy"}, "generate": {"ed25519"}})
-	c, _ := (&Server{Store: st}).contents(ops.ID)
+	c, _ := New(st).contents(ops.ID)
 	key := c.keys[0].ID
 
 	al.c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

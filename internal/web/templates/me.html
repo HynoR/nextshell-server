@@ -1,28 +1,99 @@
-{{define "me"}}{{template "top" .}}
+{{define "me"}}{{template "top" .}}{{$csrf := .CSRF}}
 <header><h1>我的账号</h1><span class="muted">{{.Account.Name}} · {{roleName .Account.Role}}</span></header>
+{{with .Data}}{{$rp := .RPID}}
+<div class="split">
 <div class="body sections">
 <section>
+  <h2>登录安全</h2>
+  <div class="card">
+    <div class="set"><span class="grow"><b>两步验证</b><small>{{if .Sec.TOTP}}已开启 · 验证器 App，还剩 {{.Sec.Codes}} 个恢复码{{else}}未开启 · 密码之外再输一次验证器 App 里的 6 位码{{end}}</small></span>
+      {{if .Sec.TOTP}}<a class="button" href="/me/security?do=codes">换恢复码</a><a class="button danger" href="/me/security?do=totp-off">关闭</a>{{else}}<a class="button primary" href="/me/security?do=totp-on">开启</a>{{end}}</div>
+    <div class="set"><span class="grow"><b>Passkey</b><small>{{if .NoPasskey}}{{.NoPasskey}}{{else}}用指纹、面容或安全钥匙直接登录，不用密码和验证码{{end}}</small></span>{{if not .NoPasskey}}<a class="button" href="/me/security?do=passkey-add">添加</a>{{end}}</div>
+    {{range .Passkeys}}<div class="set"><span class="grow"><span class="cut" title="{{.Name}}">{{.Name}}</span><small>{{day .CreatedAt}}添加 · {{if .UsedAt}}{{day .UsedAt}}用过{{else}}还没用过{{end}}{{if ne .RPID $rp}} · 只能在 {{.RPID}} 上用{{end}}</small></span><a class="button danger" href="/me/security?do=passkey-del&amp;id={{.ID}}">移除</a></div>
+    {{end}}
+    <div class="set"><span class="grow">密码登录必须两步验证<small>{{if .Sec.TOTP}}已开启两步验证，自动打开{{else if .Sec.Switch}}用密码登录时，还要用 passkey 或恢复码 · 还剩 {{.Sec.Codes}} 个恢复码{{else if .Passkeys}}打开后，只有密码的人登录不了：还要用 passkey 或恢复码{{else}}添加 passkey 后可以打开：只有密码的人就登录不了{{end}}</small></span>
+      {{if .Sec.TOTP}}<span class="sw on" role="switch" aria-checked="true" aria-disabled="true" aria-label="密码登录必须两步验证"></span>
+      {{else if .Sec.Switch}}<a class="button" href="/me/security?do=codes">换恢复码</a><a class="sw on" role="switch" aria-checked="true" aria-label="密码登录必须两步验证" href="/me/security?do=require-off"></a>
+      {{else if .Passkeys}}<a class="sw" role="switch" aria-checked="false" aria-label="密码登录必须两步验证" href="/me/security?do=require-on"></a>
+      {{else}}<span class="sw" role="switch" aria-checked="false" aria-disabled="true" aria-label="密码登录必须两步验证"></span>{{end}}</div>
+  </div>
+</section>
+<section>
   <h2>登录了 NextShell 的设备</h2>
-  {{with .Data.Devices}}
+  {{with .Devices}}
   <table class="boxed">
     <thead><tr><th>设备</th><th class="extra">登录于</th><th>最近同步</th><th><span class="sr">操作</span></th></tr></thead>
     <tbody>{{range .}}<tr>
-      <td><b class="cut" title="{{.Name}}">{{.Name}}</b></td><td class="muted extra">{{since .CreatedAt}}</td><td class="muted">{{if .SeenAt}}{{since .SeenAt}}{{else}}—{{end}}</td>
-      <td class="acts"><form method="post" action="/me/devices/{{.ID}}/revoke" data-confirm="让「{{.Name}}」退出登录？它会停止同步，并删掉本机上的同步数据。"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button class="danger">退出登录</button></form></td>
+      <td><b class="cut" title="{{.Name}}">{{.Name}}</b></td><td class="muted extra">{{when .CreatedAt}}</td><td class="muted">{{if .SeenAt}}{{since .SeenAt}}{{else}}—{{end}}</td>
+      <td class="acts"><form method="post" action="/me/devices/{{.ID}}/revoke" data-confirm="让「{{.Name}}」退出登录？它会停止同步，并删掉本机上的同步数据。"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="danger">退出登录</button></form></td>
     </tr>{{end}}</tbody>
   </table>
   {{else}}<p class="muted">还没有设备登录。在 NextShell 的 设置 → 云同步 里填这个面板的地址。</p>{{end}}
 </section>
 <section>
   <h2>修改密码</h2>
-  <form method="post" action="/me/password" class="fields small">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label>当前密码<input name="current" type="password" autocomplete="current-password" required></label>
+  <a class="button" href="/me/password">修改密码…</a>
+</section>
+</div>
+{{if eq .Drawer "password"}}<section class="drawer" aria-label="修改密码">
+  {{template "me-head" "修改密码"}}
+  <form method="post" action="/me/password" class="fields">
+    <input type="hidden" name="csrf" value="{{$csrf}}">
+    <label>当前密码<input name="current" type="password" autocomplete="current-password" required autofocus></label>
     <label>新密码<input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
     <label>再输一次<input name="confirm" type="password" autocomplete="new-password" minlength="10" required></label>
     <p class="hint">至少 10 个字符。修改后所有设备和浏览器都要重新登录。</p>
     <div><button class="primary">修改密码</button></div>
   </form>
 </section>
+{{else if eq .Drawer "prove"}}{{with .Prove}}<section class="drawer" aria-label="{{.Title}}">
+  {{template "me-head" .Title}}
+  {{with .Text}}<p>{{.}}</p>{{end}}
+  <form method="post" action="/me/security" class="fields">
+    <input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="do" value="{{.Do}}"><input type="hidden" name="id" value="{{.ID}}">
+    {{template "proof-fields" (dict "Label" "先确认是你，当前密码" "NeedCode" .NeedCode "Focus" true)}}
+    <div><button class="{{if .Danger}}danger{{else}}primary{{end}}">{{.Button}}</button></div>
+    {{if .ByPasskey}}<div class="or js-only">或</div><div class="js-only">{{template "passkey-button" (dict "URL" "/me/security/passkey/options" "Text" (print "用 passkey 确认并" .Button))}}</div>{{end}}
+  </form>
+</section>{{end}}
+{{else if eq .Drawer "totp"}}<section class="drawer" aria-label="开启两步验证">
+  {{template "me-head" "开启两步验证"}}
+  <ol class="steps">
+    <li>用验证器 App 扫码<small>Google 验证器、Microsoft 验证器、1Password 等都行</small>
+      <img class="qr" src="{{.Setup.QR}}" alt="验证器 App 用的二维码" width="150" height="150">
+      <small>扫不了？手动输入：<span class="mono">{{.Setup.Secret}}</span></small></li>
+    <li>保存恢复码<small>手机丢了时用，每个只能用一次</small>
+      {{template "codes" .Setup.Codes}}{{template "codes-acts" .Setup}}</li>
+    <li>输入 App 里的 6 位码
+      <form method="post" action="/me/totp" class="pair"><input type="hidden" name="csrf" value="{{$csrf}}"><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="000 000" aria-label="6 位验证码" required><button class="primary">开启</button></form></li>
+  </ol>
+  <p>开启后，其他浏览器会退出登录，已登录的 NextShell 设备不受影响。</p>
+</section>
+{{else if eq .Drawer "codes"}}<section class="drawer" aria-label="恢复码">
+  {{template "me-head" "新的恢复码"}}
+  <p>手机丢了、passkey 用不了时用，每个只能用一次。现在保存好：10 分钟后这里就不再显示，只能再换一组。</p>
+  {{template "codes" .Codes.Codes}}{{template "codes-acts" .Codes}}
+  <p><a class="button primary" href="/me">已经保存好了</a></p>
+</section>
+{{else if eq .Drawer "passkey"}}<section class="drawer" aria-label="添加 passkey">
+  {{template "me-head" "添加 passkey"}}
+  <form method="post" action="/me/passkey" class="fields">
+    <input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="credential">
+    <label>名称<input name="name" value="{{.Name}}" maxlength="50" required autofocus autocomplete="off"><span class="hint">方便以后认出是哪一个，例如「MacBook 指纹」。</span></label>
+    <div><button type="submit" class="primary" data-passkey="/me/passkey/options" data-passkey-new>{{icon "finger"}}添加</button></div>
+    <p class="hint" data-passkey-hint hidden></p>
+    <noscript><p class="hint">添加 passkey 要打开 JavaScript。</p></noscript>
+    <p class="hint">接下来浏览器会让你选保存在哪里。只能在 {{.RPID}} 上用，面板换域名后要重新添加。</p>
+  </form>
+</section>{{end}}
 </div>
-{{template "bottom" .}}{{end}}
+{{end}}{{template "bottom" .}}{{end}}
+
+{{/* Proof of who is there: the password, with a code for those who have a second step. */}}
+{{define "proof-fields"}}<label>{{.Label}}<input name="current" type="password" autocomplete="current-password" required{{if .Focus}} autofocus{{end}}></label>
+    {{if .NeedCode}}<label>验证码，或一个恢复码<input name="code" class="mono" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="40" required></label>{{end}}{{end}}
+
+{{define "me-head"}}<div class="drawer-head"><h2>{{.}}</h2><a class="button quiet" href="/me" aria-label="关闭">{{icon "x"}}</a></div>{{end}}
+
+{{define "codes"}}<ul class="box codes">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{define "codes-acts"}}<div class="pair"><button type="button" class="copy" data-copy="{{.Text}}">复制</button><a class="button" href="{{.Download}}" download="nextshell-panel-recovery-codes.txt">下载</a></div>{{end}}

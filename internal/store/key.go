@@ -3,7 +3,9 @@ package store
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -58,6 +60,13 @@ func LoadKey(path, dataDir string) ([]byte, error) {
 		return nil, errors.New("主密钥文件内容无效：应为 64 位十六进制")
 	}
 	return k, nil
+}
+
+// macKey derives the key for keyed hashes from the master key, so that neither key does both jobs.
+func macKey(master []byte) []byte {
+	m := hmac.New(sha256.New, master)
+	m.Write([]byte("nextshell-panel:mac"))
+	return m.Sum(nil)
 }
 
 type sealer struct{ aead cipher.AEAD }

@@ -34,7 +34,7 @@ func TestBatchKeyPasswordAndProxy(t *testing.T) {
 	}
 	private, _, _ := terminal.GenerateKey("ed25519", "")
 	a.post("/s/"+ops.ID+"/keys", url.Values{"csrf": {tok}, "name": {"deploy"}, "private": {private}})
-	c, _ := (&Server{Store: st}).contents(ops.ID)
+	c, _ := New(st).contents(ops.ID)
 	keyID, proxyID := c.keys[0].ID, c.proxies[0].ID
 	if _, page := a.post(batch, url.Values{"csrf": {tok}, "host": ids, "mode": {"key"}, "key": {keyID}, "user": {"deploy"}, "proxy": {proxyID}}); !strings.Contains(page, "已为 2 台主机设置登录方式") {
 		t.Fatal(between(page, "<main", "</form>"))

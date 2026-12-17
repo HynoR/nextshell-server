@@ -47,7 +47,7 @@ func TestKeyStaysWhileACredentialHostNamesIt(t *testing.T) {
 	keys := "/s/" + ops.ID + "/keys"
 	a.post(keys, url.Values{"csrf": {tok}, "name": {"old"}, "generate": {"ed25519"}})
 	a.post("/s/"+ops.ID+"/credentials", url.Values{"csrf": {tok}, "name": {"ops"}, "user": {"ops"}, "auth": {"password"}, "password": {"pw"}})
-	c, _ := (&Server{Store: st}).contents(ops.ID)
+	c, _ := New(st).contents(ops.ID)
 	keyID, credID := c.keys[0].ID, c.creds[0].ID
 
 	// A host that picked up a credential elsewhere still names its old key: the key is in use.
@@ -120,7 +120,7 @@ func TestHostNeedsAUserUnlessACredential(t *testing.T) {
 	}
 	// A credential supplies the user.
 	a.post("/s/"+mine.ID+"/credentials", url.Values{"csrf": {tok}, "name": {"c"}, "user": {"ops"}, "auth": {"password"}, "password": {"pw"}})
-	c, _ := (&Server{Store: st}).contents(mine.ID)
+	c, _ := New(st).contents(mine.ID)
 	if code, _ := a.post("/s/"+mine.ID+"/hosts", url.Values{"csrf": {tok}, "name": {"bycred"}, "host": {"10.9.0.6"}, "port": {"22"}, "auth": {"password"}, "credential": {c.creds[0].ID}}); code != 200 {
 		t.Fatal("a credential host without its own user was refused", code)
 	}
@@ -174,7 +174,7 @@ func TestBatchOffACredentialKeepsAUser(t *testing.T) {
 	a.login("alice", "alice-password")
 	tok := a.csrf()
 	a.post("/s/"+ops.ID+"/credentials", url.Values{"csrf": {tok}, "name": {"ops"}, "user": {"opsuser"}, "auth": {"password"}, "password": {"pw"}})
-	c, _ := (&Server{Store: st}).contents(ops.ID)
+	c, _ := New(st).contents(ops.ID)
 	credID := c.creds[0].ID
 	h := uuid.NewString()
 	if r := pushOne(t, st, ops.ID, syncapi.Change{Kind: "connection", ID: h, Data: jsonOf(map[string]any{"id": h, "name": "ch", "host": "10.9.0.3",

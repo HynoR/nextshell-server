@@ -1,4 +1,4 @@
-{{define "accounts"}}{{template "top" .}}{{with .Data}}{{$l := .List}}{{$f := .Form}}{{$open := ""}}{{if .Open}}{{$open = .Open.ID}}{{end}}
+{{define "accounts"}}{{template "top" .}}{{with .Data}}{{$d := .}}{{$l := .List}}{{$f := .Form}}{{$open := ""}}{{if .Open}}{{$open = .Open.ID}}{{end}}
 <header>
   <h1>账号</h1>
   {{template "search" (dict "List" .List "Hint" "搜索账号")}}
@@ -7,11 +7,12 @@
 <div class="split">
 <div class="list">
   {{if .Rows}}<div class="scroll"><table class="rows">
-    <thead><tr><th>账号</th><th>角色</th><th class="extra">能看见的空间</th><th class="extra">设备</th><th>最近同步</th></tr></thead>
+    <thead><tr><th>账号</th><th>角色</th><th class="extra">能看见的空间</th><th class="extra">两步验证</th><th class="extra">设备</th><th>最近同步</th></tr></thead>
     <tbody>{{range .Rows}}<tr{{if eq .ID $open}} class="on"{{end}}>
       <td><a class="name cut" href="{{$l.With "open" .Name}}" title="{{.Name}}">{{.Name}}</a>{{if .Self}} <mark class="plain">你</mark>{{end}}</td>
       <td>{{roleName .Role}}</td>
       <td class="extra"><span class="cut long" title="{{.Sees}}">{{.Sees}}</span></td>
+      <td class="extra{{if not .TwoStep}} muted{{end}}">{{if .TwoStep}}已开启{{else if .Passkeys}}有 passkey{{else}}—{{end}}</td>
       <td class="extra">{{.Devices}} 台</td>
       <td class="muted">{{if not .Devices}}没有设备{{else if .LastSync}}{{since .LastSync}}{{else}}还没同步{{end}}</td>
     </tr>{{end}}</tbody>
@@ -47,6 +48,14 @@
     <input name="password" type="password" autocomplete="new-password" minlength="10" required placeholder="新密码，至少 10 位" aria-label="新密码"><button>重设</button>
   </form>
   <p>重设后，{{if .Devices}}它的 {{.Devices}} 台设备和浏览器都要重新登录。{{else}}它的浏览器要重新登录。{{end}}</p>
+  <h3>两步验证</h3>
+  <p>{{if .TwoStep}}已开启，用密码登录还要第二步。{{else}}没有开启。{{end}}{{if .Passkeys}}有 {{.Passkeys}} 个 passkey。{{end}}{{if .Self}}在<a class="link" href="/me">我的账号</a>里修改。{{end}}</p>
+  {{if and (not .Self) (or .TwoStep .Passkeys)}}<details class="reveal"{{if eq $f.Which "reset"}} open{{end}}><summary class="button danger">清除两步验证…</summary>
+    <p>只在对方丢了手机和 passkey、登录不了时用。验证器 App、恢复码和 passkey 都会清除，之后只用密码就能登录。先确认真的是本人在找你。</p>
+    <form method="post" action="/admin/accounts/{{.Name}}/reset-2fa" class="fields"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+      {{template "proof-fields" (dict "Label" "先确认是你，你自己的密码" "NeedCode" $d.NeedCode "Focus" false)}}
+      <div><button class="danger">清除 {{.Name}} 的两步验证</button></div>
+      {{if $d.ByPasskey}}<div class="or js-only">或</div><div class="js-only">{{template "passkey-button" (dict "URL" (print "/admin/accounts/" (pathescape .Name) "/reset-2fa/passkey/options") "Text" "用 passkey 确认并清除")}}</div>{{end}}</form></details>{{end}}
   {{if not .Self}}<h3>删除账号</h3>
   <p>私人空间和设备会一并清除，共享空间里改过的内容保留。</p>
   <details class="reveal"{{if eq $f.Which "delete"}} open{{end}}><summary class="button danger">删除账号…</summary>

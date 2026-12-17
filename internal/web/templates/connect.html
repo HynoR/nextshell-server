@@ -1,0 +1,45 @@
+{{define "connect"}}{{template "top" .}}
+<section class="login">
+  <b class="logo" aria-hidden="true">›_</b>
+  <h1>允许 NextShell 登录？</h1>
+  <p class="muted">以 {{.Account.Name}} 的身份</p>
+  <form method="post" action="/connect" class="fields" data-fresh>
+    {{template "connect-fields" .}}<input type="hidden" name="allow" value="1">
+    {{with .Data}}<div class="who">{{icon "host"}}<span><b>{{.Device}}</b><small>这是请求登录的设备自己报的名字</small></span></div>
+    <p>允许后，它能同步你看得见的所有空间，包括保存的密码和密钥。</p>
+    <p class="muted">如果不是你刚才在 NextShell 里点的登录，请拒绝。</p>
+    {{if .Prove}}{{template "proof-fields" (dict "Label" "你登录面板有一阵子了，先确认是你：当前密码" "NeedCode" .NeedCode "Focus" false)}}{{end}}
+    <div class="two"><button form="deny">拒绝</button><button class="primary">允许</button></div>
+    {{if .ByPasskey}}<div class="or js-only">或</div><div class="js-only fields-in">{{template "passkey-button" (dict "URL" "/connect/passkey/options" "Text" "用 passkey 确认并允许")}}</div>{{end}}{{end}}
+  </form>
+  <form method="post" action="/connect" id="deny">{{template "connect-fields" .}}<input type="hidden" name="allow" value="0"></form>
+  <form method="post" action="/logout" class="alt"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="next" value="{{.Data.Self}}"><button class="as-link">不是 {{.Account.Name}}？换个账号</button></form>
+</section>
+{{template "bottom" .}}{{end}}
+
+{{define "connect-fields"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{with .Data}}<input type="hidden" name="challenge" value="{{.Challenge}}"><input type="hidden" name="state" value="{{.State}}"><input type="hidden" name="port" value="{{.Port}}"><input type="hidden" name="device" value="{{.Device}}">{{end}}{{end}}
+
+{{define "connect_done"}}{{template "top" .}}{{with .Data}}
+<section class="login">
+  <b class="logo" aria-hidden="true">›_</b>
+  {{if .Denied}}<h1>已拒绝</h1>
+  <p class="muted">NextShell 没有登录，可以关掉这个页面了</p>
+  <div class="fields"><a class="button" href="{{.Callback}}">回到 NextShell</a></div>
+  {{else}}<h1>{{if .Ticket}}已允许 NextShell 登录{{else}}已登录 NextShell{{end}}</h1>
+  <p class="muted">{{if .Ticket}}正在回到 NextShell{{else}}可以关掉这个页面了{{end}}</p>
+  <div class="fields">
+    <div class="who">{{icon "check"}}<span><b>{{.Device}}</b><small>随时能在「我的账号」里让它退出登录</small></span></div>
+    {{if .Ticket}}<a class="button primary" href="{{.Callback}}">回到 NextShell</a>
+    <p class="muted">NextShell 没有反应？把登录码粘贴过去，60 秒内有效：</p>
+    <div class="pair"><code class="box grow">{{.Ticket}}</code><button type="button" class="copy" data-copy="{{.Ticket}}">复制</button></div>{{end}}
+  </div>{{end}}
+</section>
+{{end}}{{template "bottom" .}}{{end}}
+
+{{define "connect_over"}}{{template "top" .}}
+<section class="login">
+  <b class="logo" aria-hidden="true">›_</b>
+  <h1>登录码已过期</h1>
+  <p class="muted">NextShell 已经登录了的话，可以关掉这个页面。还没有的话，回到 NextShell 重新点登录。</p>
+</section>
+{{template "bottom" .}}{{end}}

@@ -37,12 +37,24 @@ CREATE INDEX IF NOT EXISTS terminal_log_started ON terminal_log(started_at);
 CREATE TABLE IF NOT EXISTS audit_log(id TEXT PRIMARY KEY,at TEXT NOT NULL,account TEXT NOT NULL,account_name TEXT NOT NULL,body BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS audit_log_at ON audit_log(at);
 CREATE TABLE IF NOT EXISTS web_sessions(verifier BLOB PRIMARY KEY,account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,csrf TEXT NOT NULL,expires_at TEXT NOT NULL);
+-- when each session was signed in; one without a row is from a panel that did not keep it, and counts as old
+CREATE TABLE IF NOT EXISTS session_starts(verifier BLOB PRIMARY KEY REFERENCES web_sessions(verifier) ON DELETE CASCADE,at TEXT NOT NULL);
+-- Sign-in security. Added beside what an older panel knows, so that one still runs on this database (without it).
+-- rev counts changes of the account's second factors; require is "a password needs a second step" without TOTP
+CREATE TABLE IF NOT EXISTS account_security(account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,rev INTEGER NOT NULL DEFAULT 0,require INTEGER NOT NULL DEFAULT 0,totp BLOB,totp_step INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS recovery_codes(account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,hash BLOB NOT NULL,PRIMARY KEY(account,hash));
+CREATE TABLE IF NOT EXISTS passkeys(id TEXT PRIMARY KEY,account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,cred BLOB NOT NULL UNIQUE,rpid TEXT NOT NULL,sign_count INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,used_at TEXT NOT NULL DEFAULT '',body BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY,body BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS login_log(id TEXT PRIMARY KEY,at TEXT NOT NULL,first_at TEXT NOT NULL,account TEXT NOT NULL,account_name TEXT NOT NULL,ok INTEGER NOT NULL,same BLOB,body BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS login_log_at ON login_log(at);
+CREATE INDEX IF NOT EXISTS login_log_same ON login_log(same);
 PRAGMA user_version=1;
 `
 
 type Store struct {
 	db   *sql.DB
 	seal *sealer
+	mac  []byte // keys the hashes of what is too short to be stored as a plain one
 	Now  func() time.Time
 }
 
@@ -72,7 +84,7 @@ func Open(path string, key []byte) (*Store, error) {
 		db.Close()
 		return nil, e
 	}
-	s := &Store{db: db, seal: sl, Now: time.Now}
+	s := &Store{db: db, seal: sl, mac: macKey(key), Now: time.Now}
 	// The master key must open what is there: a wrong key file fails here, not on the first sync.
 	if e = s.checkKey(); e != nil {
 		db.Close()
@@ -97,6 +109,10 @@ func (s *Store) checkKey() error {
 		return errors.New("主密钥打不开已有数据：是不是换了主密钥文件？")
 	}
 	return nil
+}
+
+type execer interface {
+	Exec(string, ...any) (sql.Result, error)
 }
 
 func stamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z") }
@@ -231,6 +247,8 @@ type AccountUse struct {
 	Devices  int      // signed in to NextShell now
 	LastSync string   // of those devices; "" when none has synced
 	Spaces   []string // shared spaces it was let into, by name
+	TwoStep  bool     // its password needs a second step
+	Passkeys int
 }
 
 // AccountUses returns the use of every account that has any, by account ID.
@@ -273,7 +291,26 @@ func (s *Store) AccountUses() (map[string]*AccountUse, error) {
 		u := of(id)
 		u.Spaces = append(u.Spaces, name)
 	}
-	return out, vs.Err()
+	if e = vs.Err(); e != nil {
+		return nil, e
+	}
+	vs.Close()
+	fs, e := s.db.Query("SELECT account,1,0 FROM account_security WHERE require=1 OR totp IS NOT NULL UNION ALL SELECT account,0,count(*) FROM passkeys GROUP BY account")
+	if e != nil {
+		return nil, e
+	}
+	defer fs.Close()
+	for fs.Next() {
+		var id string
+		var two bool
+		var n int
+		if e = fs.Scan(&id, &two, &n); e != nil {
+			return nil, e
+		}
+		u := of(id)
+		u.TwoStep, u.Passkeys = u.TwoStep || two, u.Passkeys+n
+	}
+	return out, fs.Err()
 }
 
 func (s *Store) Account(id string) (Account, bool, error) {
@@ -288,17 +325,29 @@ func (s *Store) Account(id string) (Account, bool, error) {
 // CheckPassword reports whether name's password is pw. An unknown name costs a hash too, so the
 // time taken does not tell which names exist.
 func (s *Store) CheckPassword(name, pw string) (Account, bool, error) {
-	a := Account{Name: name}
-	salt, want := make([]byte, 16), []byte(nil)
-	e := s.db.QueryRow("SELECT id,role,salt,hash FROM accounts WHERE name=?", name).Scan(&a.ID, &a.Role, &salt, &want)
+	a, _, ok, e := s.Authenticate(name, pw)
+	return a, ok, e
+}
+
+// Authenticate is CheckPassword that also returns the account's state as it was when the password was
+// read, for the steps that follow (see State).
+func (s *Store) Authenticate(name, pw string) (a Account, state string, ok bool, err error) {
+	a.Name = name
+	salt, want, rev := make([]byte, 16), []byte(nil), int64(0)
+	e := s.db.QueryRow("SELECT a.id,a.role,a.salt,a.hash,coalesce(x.rev,0) FROM accounts a LEFT JOIN account_security x ON x.account=a.id WHERE a.name=?", name).
+		Scan(&a.ID, &a.Role, &salt, &want, &rev)
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
-		return a, false, e
+		return a, "", false, e
 	}
 	got, e := hashPassword(pw, salt)
 	if e != nil {
-		return a, false, e
+		return a, "", false, e
 	}
-	return a, want != nil && subtle.ConstantTimeCompare(got, want) == 1, nil
+	ok = want != nil && subtle.ConstantTimeCompare(got, want) == 1
+	if ok {
+		state = stateOf(salt, want, rev)
+	}
+	return a, state, ok, nil
 }
 
 // Devices.
@@ -310,6 +359,19 @@ type Device struct {
 
 // CreateDevice signs a device in; the token is returned once and only its SHA-256 is kept.
 func (s *Store) CreateDevice(account, name string) (token string, d Device, err error) {
+	return s.createDevice(s.db, account, name)
+}
+
+// CreateDeviceIn is CreateDevice for an account still in state; ErrStale otherwise.
+func (s *Store) CreateDeviceIn(state, account, name string) (token string, d Device, err error) {
+	err = s.inState(state, account, func(tx *sql.Tx) error {
+		token, d, err = s.createDevice(tx, account, name)
+		return err
+	})
+	return token, d, err
+}
+
+func (s *Store) createDevice(x execer, account, name string) (token string, d Device, err error) {
 	raw := make([]byte, 32)
 	rand.Read(raw)
 	sum := sha256.Sum256(raw)
@@ -318,7 +380,7 @@ func (s *Store) CreateDevice(account, name string) (token string, d Device, err 
 		name = "NextShell"
 	}
 	d = Device{ID: newID(), Account: account, Name: name, CreatedAt: stamp(s.Now())}
-	_, err = s.db.Exec("INSERT INTO devices(id,account,name,verifier,created_at) VALUES(?,?,?,?,?)", d.ID, account, d.Name, sum[:], d.CreatedAt)
+	_, err = x.Exec("INSERT INTO devices(id,account,name,verifier,created_at) VALUES(?,?,?,?,?)", d.ID, account, d.Name, sum[:], d.CreatedAt)
 	return base64.RawURLEncoding.EncodeToString(raw), d, err
 }
 
@@ -801,7 +863,7 @@ ON CONFLICT(space,kind,id) DO UPDATE SET revision=excluded.revision,seq=excluded
 }
 
 // Collect drops tombstones deleted before before; cursors older than them expire. It also drops
-// expired web sessions, and log entries older than LogLife.
+// expired web sessions, and log entries older than LogLife (sign-ins: LoginLogLife).
 func (s *Store) Collect(before time.Time) error {
 	tx, e := s.db.Begin()
 	if e != nil {
@@ -816,6 +878,9 @@ func (s *Store) Collect(before time.Time) error {
 		return e
 	}
 	if _, e = tx.Exec("DELETE FROM web_sessions WHERE expires_at<?", stamp(s.Now())); e != nil {
+		return e
+	}
+	if _, e = tx.Exec("DELETE FROM login_log WHERE at<?", stamp(s.Now().Add(-LoginLogLife))); e != nil {
 		return e
 	}
 	old := stamp(s.Now().Add(-LogLife))
@@ -894,12 +959,29 @@ func (s *Store) Record(space, kind, id string) (syncapi.Record, bool, error) {
 const SessionLife = 7 * 24 * time.Hour
 
 func (s *Store) CreateSession(account string) (token, csrf string, err error) {
+	return s.createSession(s.db, account)
+}
+
+// CreateSessionIn is CreateSession for an account still in state; ErrStale otherwise.
+func (s *Store) CreateSessionIn(state, account string) (token string, err error) {
+	err = s.inState(state, account, func(tx *sql.Tx) error {
+		token, _, err = s.createSession(tx, account)
+		return err
+	})
+	return token, err
+}
+
+func (s *Store) createSession(x execer, account string) (token, csrf string, err error) {
 	raw, c := make([]byte, 32), make([]byte, 32)
 	rand.Read(raw)
 	rand.Read(c)
 	sum := sha256.Sum256(raw)
 	csrf = base64.RawURLEncoding.EncodeToString(c)
-	_, err = s.db.Exec("INSERT INTO web_sessions(verifier,account,csrf,expires_at) VALUES(?,?,?,?)", sum[:], account, csrf, stamp(s.Now().Add(SessionLife)))
+	now := s.Now()
+	_, err = x.Exec("INSERT INTO web_sessions(verifier,account,csrf,expires_at) VALUES(?,?,?,?)", sum[:], account, csrf, stamp(now.Add(SessionLife)))
+	if err == nil {
+		_, err = x.Exec("INSERT INTO session_starts(verifier,at) VALUES(?,?)", sum[:], stamp(now))
+	}
 	return base64.RawURLEncoding.EncodeToString(raw), csrf, err
 }
 
@@ -918,11 +1000,28 @@ func (s *Store) Session(token string) (a Account, csrf string, ok bool, err erro
 	return a, csrf, err == nil, err
 }
 
+// SessionFresh reports whether a session still stands and was signed in less than within ago.
+func (s *Store) SessionFresh(token string, within time.Duration) (fresh bool, err error) {
+	now := s.Now()
+	err = s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM session_starts WHERE verifier=? AND at>? AND at<=?)", tokenHash(token), stamp(now.Add(-within)), stamp(now)).Scan(&fresh)
+	return fresh, err
+}
+
 func (s *Store) DeleteSession(token string) {
 	if raw, e := base64.RawURLEncoding.DecodeString(token); e == nil {
 		sum := sha256.Sum256(raw)
 		s.db.Exec("DELETE FROM web_sessions WHERE verifier=?", sum[:])
 	}
+}
+
+// tokenHash is how a session token is stored; empty for what is none.
+func tokenHash(token string) []byte {
+	raw, e := base64.RawURLEncoding.DecodeString(token)
+	if e != nil || len(raw) != 32 {
+		return []byte{}
+	}
+	sum := sha256.Sum256(raw)
+	return sum[:]
 }
 
 // AdminCount is how many admins there are; the panel never takes the last one away.

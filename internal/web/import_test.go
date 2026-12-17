@@ -181,7 +181,7 @@ func TestFinalShellImportThenOneStepLogin(t *testing.T) {
 	}
 	token = between(page, `action="`+imp+`/`, `"`)
 	a.post(imp+"/"+token, url.Values{"csrf": {tok}, "new_folder": {""}})
-	c, _ := (&Server{Store: st}).contents(ops.ID)
+	c, _ := New(st).contents(ops.ID)
 	for _, h := range c.hosts {
 		if h.Name == "n1" && (c.folders[h.FolderID] == nil || c.folders[h.FolderID].Name != "x") {
 			t.Fatal("paths ignored")

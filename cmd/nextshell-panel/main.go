@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 
 	"golang.org/x/term"
 	"nextshell.dev/panel/internal/api"
+	"nextshell.dev/panel/internal/clientip"
 	"nextshell.dev/panel/internal/store"
 	"nextshell.dev/panel/internal/web"
 	"nextshell.dev/v2/syncapi"
@@ -39,12 +41,18 @@ const usage = `nextshell-panel — NextShell 云 SSH 面板
   nextshell-panel user passwd <账号>                改密码（该账号所有设备随之退出）
   nextshell-panel user role <账号> <admin|member>   改角色
   nextshell-panel user delete <账号> --yes          删除账号和它的私人空间
+  nextshell-panel user reset-2fa <账号>             清除两步验证和 passkey（手机丢了、登录不了时用）
   nextshell-panel user list
+  nextshell-panel turnstile off                     关闭网页登录的人机验证（登录不了时用）
   nextshell-panel version
 
 公共选项：--data <目录>（默认 ./data）  --master-key <文件>（或环境变量 NEXTSHELL_PANEL_MASTER_KEY）
 serve 选项：--listen <地址>（默认 127.0.0.1:8443）  --cert <文件> --key <文件>
   不给证书时只能监听本机回环地址，由前面的反向代理负责 HTTPS（需转发 WebSocket）。
+  --public-url <网址>  浏览器打开面板用的地址，如 https://panel.example.com；passkey 绑定它的域名
+    （或环境变量 NEXTSHELL_PANEL_PUBLIC_URL；不给时按浏览器访问的域名）
+  --trusted-proxy <IP 或 CIDR，逗号分隔>  反向代理的地址：记录里的 IP 改取它们给的 X-Forwarded-For
+    （或环境变量 NEXTSHELL_PANEL_TRUSTED_PROXY）
   --terminal=false 关闭网页终端；--terminal-idle 30m 无输入多久后关闭会话。
 `
 
@@ -108,6 +116,8 @@ func run(args []string) error {
 		return serve(args[1:])
 	case "user":
 		return user(args[1:])
+	case "turnstile":
+		return turnstileOff(args[1:])
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return nil
@@ -153,8 +163,18 @@ func serve(args []string) error {
 	key := fs.String("key", "", "")
 	term := fs.Bool("terminal", true, "")
 	idle := fs.Duration("terminal-idle", 30*time.Minute, "")
+	public := fs.String("public-url", os.Getenv("NEXTSHELL_PANEL_PUBLIC_URL"), "")
+	proxies := fs.String("trusted-proxy", os.Getenv("NEXTSHELL_PANEL_TRUSTED_PROXY"), "")
 	if _, e := parse(fs, args); e != nil {
 		return e
+	}
+	publicURL, e := parsePublicURL(*public)
+	if e != nil {
+		return e
+	}
+	trusted, e := clientip.Parse(*proxies)
+	if e != nil {
+		return fmt.Errorf("--trusted-proxy：%w", e)
 	}
 	if (*cert == "") != (*key == "") {
 		return errors.New("--cert 和 --key 要一起给")
@@ -173,8 +193,10 @@ func serve(args []string) error {
 	mux := http.NewServeMux()
 	syncAPI := api.New(st, "nextshell-panel")
 	ui := web.New(st)
-	// One budget per account name, whichever door the guesses come through.
-	ui.Logins = syncAPI.Logins
+	// One budget per account name, one set of tickets and one log, whichever door someone comes through.
+	ui.Gate = syncAPI.Gate
+	ui.Proxies = trusted
+	ui.PublicURL = publicURL
 	mux.Handle(syncapi.Prefix+"/", syncAPI)
 	ui.Terminal.Enabled, ui.Terminal.Idle = *term, *idle
 	mux.Handle("/", ui)
@@ -191,7 +213,17 @@ func serve(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go collect(ctx, st)
+	go ui.Log.Run(ctx)
+	// The server returns as soon as it is told to stop; the last requests and what the sign-in log still
+	// holds in memory are waited for before the database closes.
+	stopped := make(chan struct{})
+	defer func() {
+		stop()
+		<-stopped
+		ui.Log.Flush()
+	}()
 	go func() {
+		defer close(stopped)
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -214,6 +246,22 @@ func serve(args []string) error {
 		return nil
 	}
 	return e
+}
+
+// parsePublicURL checks --public-url; nil when there is none.
+func parsePublicURL(raw string) (*url.URL, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	u, e := url.Parse(raw)
+	if e != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Trim(u.Path, "/") != "" ||
+		u.Scheme != "https" && !(u.Scheme == "http" && u.Hostname() == "localhost") {
+		return nil, fmt.Errorf("--public-url %q 不对：应为 https://域名 或 https://域名:端口", raw)
+	}
+	if u.Port() == "443" && u.Scheme == "https" {
+		u.Host = strings.TrimSuffix(u.Host, ":443") // browsers leave it out
+	}
+	return u, nil
 }
 
 // collect drops tombstones past the protocol's retention, once at start and then daily.
@@ -260,7 +308,7 @@ func readPassword(prompt string) (string, error) {
 
 func user(args []string) error {
 	if len(args) == 0 {
-		return errors.New("用法：nextshell-panel user <add|passwd|role|delete|list> …")
+		return errors.New("用法：nextshell-panel user <add|passwd|role|delete|reset-2fa|list> …")
 	}
 	fs, c := flags("user " + args[0])
 	role := fs.String("role", syncapi.RoleMember, "")
@@ -269,7 +317,7 @@ func user(args []string) error {
 	if e != nil {
 		return e
 	}
-	need := map[string]int{"add": 1, "passwd": 1, "role": 2, "delete": 1, "list": 0}
+	need := map[string]int{"add": 1, "passwd": 1, "role": 2, "delete": 1, "reset-2fa": 1, "list": 0}
 	n, ok := need[args[0]]
 	if !ok {
 		return fmt.Errorf("未知命令 user %s", args[0])
@@ -320,6 +368,12 @@ func user(args []string) error {
 		}
 		cliAudit(st, "account.delete", a.Name, roleName[a.Role])
 		fmt.Printf("已删除 %s，以及它的私人空间和设备\n", a.Name)
+	case "reset-2fa":
+		if e = st.ResetSecurity(pos[0]); e != nil {
+			return e
+		}
+		cliAudit(st, "account.reset-2fa", pos[0], "")
+		fmt.Printf("已清除 %s 的两步验证和 passkey，现在只用密码就能登录\n", pos[0])
 	case "list":
 		list, e := st.Accounts()
 		if e != nil {
@@ -329,6 +383,35 @@ func user(args []string) error {
 			fmt.Printf("%-24s %s\n", a.Name, a.Role)
 		}
 	}
+	return nil
+}
+
+// turnstileOff is the way back in when the human check cannot be passed. The keys are kept, so that it
+// can be turned on again; a running panel goes by the change at once.
+func turnstileOff(args []string) error {
+	fs, c := flags("turnstile")
+	pos, e := parse(fs, args)
+	if e != nil {
+		return e
+	}
+	if len(pos) != 1 || pos[0] != "off" {
+		return errors.New("用法：nextshell-panel turnstile off")
+	}
+	st, e := c.open()
+	if e != nil {
+		return e
+	}
+	defer st.Close()
+	t, e := st.Turnstile()
+	if e != nil {
+		return e
+	}
+	t.On = false
+	if e = st.SetTurnstile(t); e != nil {
+		return e
+	}
+	cliAudit(st, "turnstile.off", "", "")
+	fmt.Println("已关闭人机验证")
 	return nil
 }
 

@@ -1,0 +1,16 @@
+{{define "logins"}}{{template "top" .}}{{template "log-head" .}}{{with .Data}}
+<div class="split"><div class="list">
+  {{if .Logins}}<div class="scroll"><table>
+    <thead><tr><th>时间</th><th>账号</th><th>做了什么</th><th class="extra">设备</th><th class="extra">IP</th><th>结果</th></tr></thead>
+    <tbody>{{range .Logins}}<tr>
+      <td class="muted" title="{{if ne .First .At}}{{.First}} 到 {{end}}{{.At}}">{{when .At}}</td>
+      <td><span class="cut{{if not .AccountName}} muted{{end}}">{{loginWho .}}</span></td>
+      <td>{{loginText .}}</td>
+      <td class="extra"><span class="cut" title="{{.Device}}">{{.Device}}</span></td>
+      <td class="mono muted extra"><span class="cut">{{.IP}}</span></td>
+      <td><span class="cut long{{if not .OK}} danger{{end}}" title="{{loginResult .}}">{{loginResult .}}</span></td>
+    </tr>{{end}}</tbody>
+  </table></div>{{else}}<div class="scroll empty"><p>{{.Who}} {{if .Days}}这段时间里没有{{else}}还没有{{end}}{{if .Failed}}失败的登录和同步。{{else}}登录记录。{{end}}</p></div>{{end}}
+  {{template "pager" .List}}
+</div></div>
+{{end}}{{template "bottom" .}}{{end}}

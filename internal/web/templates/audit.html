@@ -1,9 +1,10 @@
 {{define "log-head"}}{{$d := .Data}}<header><h1>记录</h1>
-  <nav class="tabs" aria-label="记录"><a href="/admin/log{{$d.Filters}}"{{if eq .Title "操作记录"}} aria-current="page"{{end}}>操作</a><a href="/admin/terminal{{$d.Filters}}"{{if eq .Title "终端记录"}} aria-current="page"{{end}}>网页终端</a></nav>
+  <nav class="tabs" aria-label="记录"><a href="/admin/log{{$d.Filters}}"{{if eq .Title "操作记录"}} aria-current="page"{{end}}>操作</a><a href="/admin/logins{{$d.Filters}}"{{if eq .Title "登录记录"}} aria-current="page"{{end}}>登录</a><a href="/admin/terminal{{$d.Filters}}"{{if eq .Title "终端记录"}} aria-current="page"{{end}}>网页终端</a></nav>
   <span class="grow"></span>
   <form method="get" action="{{$d.List.Path}}?" class="filters">
     <select name="who" aria-label="账号" data-auto><option value="">所有账号</option>{{range $d.Names}}<option value="{{.}}"{{if eq . $d.Who}} selected{{end}}>{{.}}</option>{{end}}</select>
     <select name="days" aria-label="时间" data-auto>{{range $d.Spans}}<option value="{{.Days}}"{{if eq .Days $d.Days}} selected{{end}}>{{.Name}}</option>{{end}}</select>
+    {{if eq .Title "登录记录"}}<label class="check"><input type="checkbox" name="fail" value="1" data-auto{{if $d.Failed}} checked{{end}}>只看失败</label>{{end}}
     {{if ne $d.List.Size 50}}<input type="hidden" name="size" value="{{$d.List.Size}}">{{end}}<noscript><button>筛选</button></noscript>
   </form>
 </header>{{end}}

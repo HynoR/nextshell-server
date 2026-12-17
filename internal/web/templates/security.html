@@ -1,0 +1,38 @@
+{{define "security"}}{{template "top" .}}{{$csrf := .CSRF}}
+<header><h1>登录安全</h1><span class="muted">对所有账号生效</span></header>
+{{$page := .}}{{with .Data}}
+<div class="body sections">
+<section>
+  <h2>人机验证（Cloudflare Turnstile）</h2>
+  <div class="card">
+    <div class="set"><span class="grow"><b>网页登录时验证</b><small>登录页会加载 Cloudflare 的脚本，访客 IP 会发给它</small></span>
+      {{if .On}}<form method="post" action="/admin/security/turnstile/off" data-confirm="关闭人机验证？"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="sw on" role="switch" aria-checked="true" aria-label="网页登录时验证"></button></form>
+      {{else}}<button class="sw" role="switch" aria-checked="false" aria-label="网页登录时验证" form="turnstile-keys"></button>{{end}}</div>
+    <form method="post" action="/admin/security/turnstile" id="turnstile-keys" autocomplete="off">
+      <input type="hidden" name="csrf" value="{{$csrf}}">
+      <div class="set keys"><label class="grow" for="ts-site">站点密钥</label><input id="ts-site" name="site" class="mono" value="{{.Site}}" required maxlength="200" spellcheck="false" autocomplete="off"></div>
+      <div class="set keys"><label class="grow" for="ts-secret">私钥<small>加密保存，不再显示</small></label><input id="ts-secret" name="secret" type="password" class="mono" maxlength="200" autocomplete="new-password" {{if .HasSecret}}placeholder="已保存，留空表示不变"{{else if .Trying}}placeholder="已填，留空表示不变"{{else}}required{{end}}></div>
+      {{if not .Trying}}<div class="set"><span class="grow"></span><button{{if not .On}} class="primary"{{end}}>{{if .On}}换密钥{{else}}下一步{{end}}</button></div>{{end}}
+    </form>
+    {{if .Trying}}<form method="post" action="/admin/security/turnstile/on" class="set keys">
+      <input type="hidden" name="csrf" value="{{$csrf}}"><div class="grow">{{template "turnstile" $page}}</div><a class="button" href="/admin/security">取消</a><button class="primary">保存并开启</button>
+    </form>{{end}}
+  </div>
+  <p class="hint after">先在这里验证通过一次，才能开启。登录不了时，在服务器上运行 <code>nextshell-panel turnstile off</code>。</p>
+</section>
+<section>
+  <h2>NextShell 怎么登录</h2>
+  <form method="post" action="/admin/security/nextshell" class="card">
+    <input type="hidden" name="csrf" value="{{$csrf}}">
+    <label class="rad"><input type="radio" name="login" value="any" data-auto{{if not .BrowserOnly}} checked{{end}}><span>浏览器登录，也接受账号密码<small>旧版 NextShell 只会用账号密码登录；开了两步验证的账号还要输动态口令</small></span></label>
+    <label class="rad"><input type="radio" name="login" value="browser" data-auto{{if .BrowserOnly}} checked{{end}}><span>只允许浏览器登录<small>人机验证和 passkey 对 NextShell 也生效；旧版要先升级才能重新登录</small></span></label>
+    <noscript><div class="set"><span class="grow"></span><button>保存</button></div></noscript>
+  </form>
+</section>
+<section>
+  <h2>Passkey</h2>
+  <div class="card"><div class="set">{{if .NoPasskey}}<span class="grow">不能使用<small>{{.NoPasskey}}</small></span><mark class="plain">不可用</mark>
+    {{else}}<span class="grow">可以使用<small>绑定域名 {{.RPID}}，换域名后要重新添加</small></span><mark class="live">可用</mark>{{end}}</div></div>
+</section>
+</div>
+{{end}}{{template "bottom" .}}{{end}}

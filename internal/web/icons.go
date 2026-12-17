@@ -3,6 +3,7 @@ package web
 import (
 	"html/template"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -26,6 +27,9 @@ var iconPaths = map[string]string{
 	"warn":   `<path d="M8 2.2L14.4 13.4H1.6zM8 6.4v3.2M8 11.5h.01"/>`,
 	"x":      `<path d="M4 4l8 8M12 4l-8 8"/>`,
 	"copy":   `<rect x="5.5" y="5.5" width="8" height="8" rx="1.2"/><path d="M10.5 5.5v-3h-8v8h3"/>`,
+	"shield": `<path d="M8 1.8l5 1.9v3.9c0 3.2-2 5.5-5 6.6-3-1.1-5-3.4-5-6.6V3.7z"/>`,
+	"check":  `<path d="M3.5 8.5l3 3 6-7"/>`,
+	"finger": `<path d="M4 12.5c.8-1.3 1-2.7 1-4.5a3 3 0 0 1 6 0c0 2-.1 3.7-.8 5.5M8 8c0 2.4-.2 4.2-1.2 6M2.5 9.5V8a5.5 5.5 0 0 1 11 0v2"/>`,
 	"out":    `<path d="M6.5 2.5h-4v11h4M10 5l3 3-3 3M13 8H6"/>`,
 }
 
@@ -61,4 +65,13 @@ func whenAt(ts string, now time.Time) string {
 		return t.Format("01-02 15:04")
 	}
 	return t.Format("2006-01-02 15:04")
+}
+
+// day is when without the time: 今天, 昨天, 12-03, …
+func day(ts string) string {
+	w := when(ts)
+	if i := strings.LastIndex(w, " "); i > 0 {
+		return w[:i]
+	}
+	return w
 }

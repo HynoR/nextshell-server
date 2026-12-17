@@ -37,9 +37,7 @@ type AuditEntry struct {
 
 type auditBody struct{ Via, Action, Space, Kind, Target, Detail string }
 
-func (s *Store) audit(x interface {
-	Exec(string, ...any) (sql.Result, error)
-}, by Account, e AuditEntry) error {
+func (s *Store) audit(x execer, by Account, e AuditEntry) error {
 	id := newID()
 	plain, _ := json.Marshal(auditBody{e.Via, e.Action, e.Space, e.Kind, e.Target, e.Detail})
 	_, err := x.Exec("INSERT INTO audit_log(id,at,account,account_name,body) VALUES(?,?,?,?,?)",
@@ -56,6 +54,7 @@ func (s *Store) Audit(by Account, e AuditEntry) error { return s.audit(s.db, by,
 type LogFilter struct {
 	Account string
 	Since   time.Time
+	Failed  bool // the sign-in log only: what did not work
 }
 
 func (f LogFilter) where(at string) (string, []any) {
@@ -65,6 +64,9 @@ func (f LogFilter) where(at string) (string, []any) {
 	}
 	if !f.Since.IsZero() {
 		q, args = q+" AND "+at+">=?", append(args, stamp(f.Since))
+	}
+	if f.Failed {
+		q += " AND ok=0"
 	}
 	return q, args
 }

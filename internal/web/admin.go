@@ -45,6 +45,8 @@ type accountsData struct {
 	Open *accountRow
 	New  bool
 	Form accountForm
+	// What the admin can prove themselves with, for taking off someone's second factors.
+	NeedCode, ByPasskey bool
 }
 
 const accountsPath = "/admin/accounts"
@@ -85,7 +87,13 @@ func (s *Server) showAccounts(w http.ResponseWriter, r *http.Request, v session,
 	}
 	from, to := d.List.cut(len(d.Rows))
 	d.Rows = d.Rows[from:to]
-	s.render(w, r, status, "accounts", v, page{Title: "账号", Section: "accounts", Error: msg, Data: d})
+	if o := d.Open; o != nil && !o.Self && (o.TwoStep || o.Passkeys > 0) {
+		if d.NeedCode, d.ByPasskey, e = s.proofWays(r, v); e != nil {
+			s.internal(w, e)
+			return
+		}
+	}
+	s.render(w, r, status, "accounts", v, page{Title: "账号", Section: "accounts", Error: msg, Passkey: d.ByPasskey, Data: d})
 }
 
 func (s *Server) addAccount(w http.ResponseWriter, r *http.Request, v session) {
@@ -376,7 +384,7 @@ func (s *Server) audit(v session, action, space, target, detail string) {
 	}
 }
 
-// The logs: who changed what, and who opened web terminals. Both are paged in the database, so only the
+// The logs: who changed what, who signed in (security.go), and who opened web terminals. All are paged in the database, so only the
 // entries shown are unsealed.
 
 type span struct {
@@ -390,8 +398,10 @@ type logData struct {
 	List     list
 	Entries  []store.AuditEntry
 	Sessions []store.TerminalEntry
+	Logins   []store.LoginEntry
 	Who      string
 	Days     string
+	Failed   bool
 	Names    []string // accounts to choose from
 }
 
@@ -413,8 +423,13 @@ func (d logData) Filters() string {
 
 // logPage reads the filters and settles the page; names and count come from the log being shown.
 func (s *Server) logPage(r *http.Request, path, unit string, names func() ([]string, error), count func(store.LogFilter) (int, error)) (d logData, f store.LogFilter, from int, err error) {
-	d.List = newList(r, path, unit, "who", "days")
+	d.List = newList(r, path, unit, "who", "days", "fail")
 	keep := d.List.Keep
+	if path != "/admin/logins" || keep.Get("fail") != "1" {
+		keep.Del("fail")
+	}
+	d.Failed = keep.Get("fail") != ""
+	f.Failed = d.Failed
 	if !slices.ContainsFunc(spans, func(x span) bool { return x.Days == keep.Get("days") }) {
 		keep.Del("days")
 	}

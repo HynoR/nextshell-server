@@ -123,3 +123,13 @@ all("[data-folder]").forEach((input) => {
     if (out) out.value = Array.from(input.files, (f) => f.webkitRelativePath || f.name).join("\n");
   });
 });
+
+// The human check comes from Cloudflare; say so when it cannot be reached.
+const widget = document.querySelector(".cf-turnstile");
+if (widget) setTimeout(() => {
+  if (!widget.childElementCount) document.querySelector("[data-turnstile-hint]").hidden = false;
+}, 8000);
+
+// Come back to from NextShell's address, the question whether to allow it may have been answered: a
+// browser that kept the page as it was asks the server again.
+if (document.querySelector("[data-fresh]")) addEventListener("pageshow", (e) => { if (e.persisted) location.reload(); });
