@@ -62,7 +62,7 @@
 一行部署（`admin` 是管理员账号名，可以换）：
 
 ```bash
-docker run -d --name nextshell-panel --restart unless-stopped -p 8443:8443 -v nextshell-panel-data:/data -v nextshell-panel-config:/config ghcr.io/hynor/nextshell-server:0.1.0-rc1 && sleep 3 && docker exec -it nextshell-panel nextshell-panel user add admin --role admin && docker logs nextshell-panel
+docker run -d --name nextshell-panel --restart unless-stopped -p 8443:8443 -v nextshell-panel-data:/data -v nextshell-panel-config:/config ghcr.io/hynor/nextshell-server:0.1.0-rc2 && sleep 3 && docker exec -it nextshell-panel nextshell-panel user add admin --role admin && docker logs nextshell-panel
 ```
 
 它会让你输两次密码，最后打印证书指纹，填到 NextShell 里。密码输错中断了，单独再跑 `docker exec -it nextshell-panel nextshell-panel user add admin --role admin` 即可。
@@ -86,7 +86,7 @@ docker compose logs panel      # 证书指纹，填到 NextShell 里
 [Releases](https://github.com/HynoR/nextshell-server/releases) 里有 Linux（amd64、arm64）和 macOS（arm64）的程序，静态编译，没有依赖。`SHA256SUMS` 用来校验。
 
 ```bash
-curl -LO https://github.com/HynoR/nextshell-server/releases/download/v0.1.0-rc1/nextshell-panel-linux-amd64.tar.gz
+curl -LO https://github.com/HynoR/nextshell-server/releases/download/v0.1.0-rc2/nextshell-panel-linux-amd64.tar.gz
 tar xzf nextshell-panel-linux-amd64.tar.gz
 sudo install -m 755 nextshell-panel-linux-amd64/nextshell-panel /usr/local/bin/
 ```
