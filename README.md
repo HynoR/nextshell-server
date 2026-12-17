@@ -57,24 +57,34 @@
 
 支持 amd64 和 arm64。第一次启动时自动生成主密钥和自签名证书（在 `config` 卷里），之后沿用。
 
+一行部署（`admin` 是管理员账号名，可以换）：
+
+```bash
+docker run -d --name nextshell-panel --restart unless-stopped -p 8443:8443 -v nextshell-panel-data:/data -v nextshell-panel-config:/config ghcr.io/hynor/nextshell-server:0.1.0-rc1 && sleep 3 && docker exec -it nextshell-panel nextshell-panel user add admin --role admin && docker logs nextshell-panel
+```
+
+它会让你输两次密码，最后打印证书指纹，填到 NextShell 里。密码输错中断了，单独再跑 `docker exec -it nextshell-panel nextshell-panel user add admin --role admin` 即可。
+
+或者用 Compose（和上面二选一，两者的卷不是同一份）：
+
 ```bash
 curl -LO https://raw.githubusercontent.com/HynoR/nextshell-server/main/deploy/compose.yaml
-docker compose up -d
-docker compose exec panel nextshell-panel user add alice --role admin
+docker compose up -d --wait
+docker compose exec panel nextshell-panel user add admin --role admin
 docker compose logs panel      # 证书指纹，填到 NextShell 里
 ```
 
 - `data` 卷是数据库，`config` 卷是主密钥和证书。**两个卷都要备份，并分开存放**；丢了 `config` 里的 `master.key`，数据就解不开。
 - 用自己的证书：把 `cert.pem`、`key.pem` 放进 `config` 卷（uid 10001 可读）。
 - 换成本机目录挂载时，目录要归 uid 10001 所有。
-- 升级：`docker compose pull && docker compose up -d`。
+- 升级：先备份两个卷，再换成新的版本号。一行部署的，`docker rm -f nextshell-panel` 后用新版本号重跑那条命令里的 `docker run` 部分（数据在卷里，不会丢）；Compose 的，改 `compose.yaml` 里的版本号后 `docker compose up -d`。
 
 ### 二进制
 
 [Releases](https://github.com/HynoR/nextshell-server/releases) 里有 Linux（amd64、arm64）和 macOS（arm64）的程序，静态编译，没有依赖。`SHA256SUMS` 用来校验。
 
 ```bash
-curl -LO https://github.com/HynoR/nextshell-server/releases/latest/download/nextshell-panel-linux-amd64.tar.gz
+curl -LO https://github.com/HynoR/nextshell-server/releases/download/v0.1.0-rc1/nextshell-panel-linux-amd64.tar.gz
 tar xzf nextshell-panel-linux-amd64.tar.gz
 sudo install -m 755 nextshell-panel-linux-amd64/nextshell-panel /usr/local/bin/
 ```
@@ -114,7 +124,7 @@ go test ./...
 
 ### 发布
 
-推送 `v*` 标签即可，例如 `git tag v0.1.0 && git push origin v0.1.0`：GitHub Actions 跑完测试后创建 Release，并把镜像推到 `ghcr.io/hynor/nextshell-server`。带连字符的版本（`v0.2.0-rc1`）发布为预发布版，不动 `latest`。
+推送 `v*` 标签即可，例如 `git tag v0.1.0 && git push origin v0.1.0`：GitHub Actions 跑完测试后创建 Release，并把镜像推到 `ghcr.io/hynor/nextshell-server`。带连字符的版本（`v0.2.0-rc1`）发布为预发布版，不动 `latest`。发布后把本文件和 `deploy/compose.yaml` 里的版本号一起改成新的。
 
 本机构建同样的产物：`scripts/build.sh 0.1.0`，输出在 `dist/`。
 

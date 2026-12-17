@@ -1,6 +1,6 @@
 services:
   panel:
-    image: ghcr.io/hynor/nextshell-server:latest
+    image: ghcr.io/hynor/nextshell-server:0.1.0-rc1
     restart: unless-stopped
     ports:
       - "8443:8443"
