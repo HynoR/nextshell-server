@@ -1,163 +1,64 @@
-{{define "keys"}}{{template "top" .}}{{with .Data}}{{$sp := .Space.ID}}{{$w := .Writable}}
-<p class="crumb"><a href="/s/{{$sp}}">{{.Space.Name}}</a> /</p>
-<div class="head">
-  <div>
-    <h1>密钥、凭据和代理{{if .Space.Locked}} <span class="tag">只读</span>{{end}}</h1>
-    <p class="sub">这个空间里的主机用它们登录。私钥和密码存进去之后不再显示，谁也看不到原文；NextShell 同步后、网页终端连接时使用。</p>
-  </div>
+{{define "keys"}}{{template "top" .}}{{with .Data}}{{$sp := .Space.ID}}{{$w := .Writable}}{{$l := .List}}{{$open := ""}}{{if .Open}}{{$open = .Key.ID}}{{end}}
+<header>
+  <h1>密钥</h1>
+  {{template "search" (dict "List" .List "Hint" "搜索名称或指纹")}}
+  {{if $w}}<a class="button" href="{{$l.With "new" "generate"}}" data-drawer="generate">生成新密钥</a><a class="button primary" href="{{$l.With "new" "add"}}" data-drawer="add">添加私钥</a>{{end}}
+</header>
+<div class="split">
+<div class="list">
+  {{if .Keys}}<div class="scroll"><table class="rows">
+    <thead><tr><th>名称</th><th class="extra">类型</th><th class="extra">指纹</th><th>在用</th><th class="extra">最后修改</th></tr></thead>
+    <tbody>{{range .Keys}}<tr{{if eq .ID $open}} class="on"{{end}}>
+      <td><a class="name cut" href="{{$l.With "open" .ID}}" title="{{.Name}}">{{.Name}}</a></td>
+      <td class="extra">{{keyType .Type}}</td>
+      <td class="mono extra" title="{{.Fingerprint}}">{{if .Fingerprint}}{{short .Fingerprint}}{{else}}指纹未知{{end}}</td>
+      <td>{{or (.Text " · ") "没有在用"}}</td>
+      <td class="muted extra">{{since .UpdatedAt}} · {{.UpdatedBy}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>{{else}}<div class="scroll empty"><p>{{if $l.Keep.Get "q"}}没有匹配「{{$l.Keep.Get "q"}}」的密钥。{{else if $w}}还没有密钥。添加已有的私钥，或在服务器上生成一把。{{else}}还没有密钥。管理员添加之后会出现在这里。{{end}}</p></div>{{end}}
+  {{template "pager" .List}}
 </div>
-
-<section class="card">
-  <h2>密钥 <span class="count">{{len .Keys}}</span></h2>
-  {{if .Keys}}
-  <ul class="keys">
-  {{range .Keys}}
-    <li id="key-{{.ID}}">
-      <div class="key-head">
-        <b>{{.Name}}</b>
-        <span class="muted">{{.Type}}{{if .Bits}} · {{.Bits}} 位{{end}}</span>
-        <span class="muted">{{since .UpdatedAt}} · {{.UpdatedBy}}</span>
-      </div>
-      <div class="mono fp">{{or .Fingerprint "指纹未知"}}</div>
-      {{if .Public}}<div class="pub"><code class="mono">{{.Public}}</code><button class="copy" type="button" data-copy="{{.Public}}">复制公钥</button></div>{{end}}
-      <p class="fresh">把上面的公钥加到要登录的主机的 <code>~/.ssh/authorized_keys</code> 里，再在主机或凭据里选用它。</p>
-      <p class="muted used">{{if .UsedBy}}在用：{{range $i, $u := .UsedBy}}{{if $i}}、{{end}}{{$u}}{{end}}{{else}}没有主机在用{{end}}</p>
-      {{if $w}}
-      <div class="inline wrap">
-        <form method="post" action="/s/{{$sp}}/keys/{{.ID}}" class="inline">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <input name="name" value="{{.Name}}" required maxlength="200" aria-label="密钥名">
-          <button>改名</button>
-        </form>
-        <form method="post" action="/s/{{$sp}}/keys/{{.ID}}/delete" class="inline" data-confirm="删除密钥「{{.Name}}」？所有人的 NextShell 里它都会消失。">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button class="danger"{{if .UsedBy}} disabled title="还有主机或凭据在用"{{end}}>删除</button>
-        </form>
-      </div>
-      {{end}}
-    </li>
-  {{end}}
-  </ul>
-  {{else}}<p class="muted">还没有密钥。{{if not $w}}管理员添加之后会出现在这里。{{end}}</p>{{end}}
-</section>
-
+{{if and .Open (not .New)}}{{with .Key}}<section class="drawer" aria-label="密钥 {{.Name}}">
+  <div class="drawer-head"><h2 class="cut">{{.Name}}</h2><a class="button quiet" href="{{$l.URL}}" aria-label="关闭">{{icon "x"}}</a></div>
+  <dl>
+    <dt>类型</dt><dd>{{keyType .Type}}{{if .Bits}} · {{.Bits}} 位{{end}}</dd>
+    <dt>指纹</dt><dd class="mono">{{or .Fingerprint "未知"}}</dd>
+    {{if .Public}}<dt>公钥</dt><dd><code class="box">{{.Public}}</code><button class="copy" type="button" data-copy="{{.Public}}">复制公钥</button>
+      <p class="hint">把它加到要登录的主机的 <code>~/.ssh/authorized_keys</code> 里，再在主机或凭据里选用这把密钥。</p></dd>{{end}}
+    <dt>在用</dt><dd>{{or (.Text "，") "没有主机或凭据在用"}}{{if .Hosts}}<br><a class="link" href="/s/{{$sp}}?key={{.ID}}">查看这些主机</a>{{end}}</dd>
+    <dt>最后修改</dt><dd>{{since .UpdatedAt}} · {{.UpdatedBy}}</dd>
+  </dl>
+  {{if $w}}<form method="post" action="/s/{{$sp}}/keys/{{.ID}}" class="fields">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+    <label>名称<span class="pair"><input name="name" value="{{if $.Data.Form}}{{$.Data.Form.Get "name"}}{{else}}{{.Name}}{{end}}" required maxlength="200"><button>改名</button></span></label>
+  </form>
+  <form method="post" action="/s/{{$sp}}/keys/{{.ID}}/delete" class="drawer-foot" data-confirm="删除密钥「{{.Name}}」？所有人的 NextShell 里它都会消失。">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+    <button class="danger"{{if .Used}} disabled{{end}}>删除密钥</button>{{if .Used}}<small>还有主机或凭据在用，不能删除</small>{{end}}
+  </form>{{end}}
+</section>{{end}}{{end}}
 {{if $w}}
-<div class="two">
-<form method="post" action="/s/{{$sp}}/keys" class="card form" autocomplete="off">
-  <h2>添加已有私钥</h2>
-  <input type="hidden" name="csrf" value="{{$.CSRF}}">
-  <div class="stack">
-    <label>名称<input name="name" required maxlength="200" value="{{if and .Form (eq (index .Form "form") "key") (not (index .Form "generate"))}}{{index .Form "name"}}{{end}}" placeholder="例如 deploy"></label>
-    <label>私钥<textarea name="private" rows="6" required class="mono" spellcheck="false" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
-      <span class="hint">OpenSSH 或 PEM 格式。存之前会先检查：公钥、不完整的文件、密码不对都会在这里提示。</span></label>
+<section class="drawer" id="add" aria-label="添加私钥"{{if or (not .New) (eq .New "generate")}} hidden{{end}}>
+  <div class="drawer-head"><h2>添加私钥</h2><a class="button quiet" href="{{$l.URL}}" aria-label="关闭">{{icon "x"}}</a></div>
+  <form method="post" action="/s/{{$sp}}/keys" class="fields" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+    <label>名称<input name="name" required maxlength="200" value="{{if and .New .Form (ne .New "generate")}}{{.Form.Get "name"}}{{end}}" placeholder="例如 deploy"></label>
+    <label>私钥<textarea name="private" rows="8" required class="mono" spellcheck="false" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+      <span class="hint">OpenSSH 或 PEM 格式，存之前会先检查。存入后不再显示，谁也看不到原文。</span></label>
     <label>私钥密码<input name="passphrase" type="password" autocomplete="new-password" placeholder="没有就留空"></label>
-  </div>
-  <div class="row"><button class="primary">添加</button></div>
-</form>
-<form method="post" action="/s/{{$sp}}/keys" class="card form">
-  <h2>生成新密钥</h2>
-  <input type="hidden" name="csrf" value="{{$.CSRF}}">
-  <div class="stack">
-    <label>名称<input name="name" required maxlength="200" value="{{if and .Form (index .Form "generate")}}{{index .Form "name"}}{{end}}" placeholder="例如 ops-2026"></label>
-    <label>类型<select name="generate"><option value="ed25519">Ed25519（推荐）</option><option value="rsa-4096">RSA 4096（老系统）</option></select></label>
-    <p class="hint">私钥在服务器上生成，直接加密存起来，不经过浏览器。生成后把公钥加到主机的 <code>~/.ssh/authorized_keys</code>。</p>
-  </div>
-  <div class="row"><button class="primary">生成</button></div>
-</form>
+    <div><button class="primary">添加</button></div>
+  </form>
+</section>
+<section class="drawer" id="generate" aria-label="生成新密钥"{{if ne .New "generate"}} hidden{{end}}>
+  <div class="drawer-head"><h2>生成新密钥</h2><a class="button quiet" href="{{$l.URL}}" aria-label="关闭">{{icon "x"}}</a></div>
+  <form method="post" action="/s/{{$sp}}/keys" class="fields">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+    <label>名称<input name="name" required maxlength="200" value="{{if and .Form (eq .New "generate")}}{{.Form.Get "name"}}{{end}}" placeholder="例如 ops-2026"></label>
+    <label>类型<select name="generate"><option value="ed25519">Ed25519（推荐）</option><option value="rsa-4096"{{if .Form}}{{if eq (.Form.Get "generate") "rsa-4096"}} selected{{end}}{{end}}>RSA 4096（老系统）</option></select></label>
+    <p class="hint">私钥在服务器上生成，直接加密存起来，不经过浏览器。生成后会显示公钥，加到主机的 <code>~/.ssh/authorized_keys</code> 里。</p>
+    <div><button class="primary">生成</button></div>
+  </form>
+</section>
+{{end}}
 </div>
-{{end}}
-
-<section class="card">
-  <h2>凭据 <span class="count">{{len .Creds}}</span></h2>
-  <p class="sub">一组用户名和登录方式，多台主机共用：改一次，用它的主机都跟着变。</p>
-  {{if .Creds}}
-  <table class="plain">
-    <thead><tr><th>名称</th><th>用户</th><th>认证</th><th>在用</th><th>最后修改</th>{{if $w}}<th></th>{{end}}</tr></thead>
-    <tbody>{{range .Creds}}<tr>
-      <td><b>{{.Name}}</b></td>
-      <td class="mono">{{.User}}</td>
-      <td>{{authName .Auth}}{{if .KeyName}} · {{.KeyName}}{{end}}{{if .HasSecret}} · 已存密码{{end}}</td>
-      <td class="muted">{{if .UsedBy}}{{len .UsedBy}} 台主机{{else}}—{{end}}</td>
-      <td class="muted">{{since .UpdatedAt}} · {{.UpdatedBy}}</td>
-      {{if $w}}<td class="right nowrap"><a class="button" href="/s/{{$sp}}/keys?cred={{.ID}}#cred-form">编辑</a>
-        <form method="post" action="/s/{{$sp}}/credentials/{{.ID}}/delete" class="inline-block" data-confirm="删除凭据「{{.Name}}」？">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button class="danger"{{if .UsedBy}} disabled title="还有主机在用"{{end}}>删除</button>
-        </form></td>{{end}}
-    </tr>{{end}}</tbody>
-  </table>
-  {{else}}<p class="muted">还没有凭据。</p>{{end}}
-</section>
-
-{{if $w}}
-<form method="post" action="/s/{{$sp}}/credentials" class="card form" id="cred-form" autocomplete="off">
-  <h2>{{if .Cred.ID}}编辑凭据「{{.Cred.Name}}」{{else}}新建凭据{{end}}</h2>
-  <input type="hidden" name="csrf" value="{{$.CSRF}}">
-  <input type="hidden" name="id" value="{{.Cred.ID}}">
-  <input type="hidden" name="revision" value="{{.Cred.Revision}}">
-  <div class="grid">
-    <label class="wide">名称<input name="name" value="{{.Cred.Name}}" required maxlength="200"></label>
-    <label>用户<input name="user" value="{{.Cred.User}}" required class="mono" spellcheck="false"></label>
-    <label>认证方式
-      <select name="auth" data-auth>
-        <option value="password"{{if eq .Cred.Auth "password"}} selected{{end}}>密码</option>
-        <option value="key"{{if eq .Cred.Auth "key"}} selected{{end}}>密钥</option>
-        <option value="agent"{{if eq .Cred.Auth "agent"}} selected{{end}}>SSH Agent</option>
-        <option value="keyboard"{{if eq .Cred.Auth "keyboard"}} selected{{end}}>键盘交互</option>
-      </select>
-    </label>
-    <label class="wide" data-for="password keyboard">密码
-      <input name="password" type="password" autocomplete="new-password" placeholder="{{if .Cred.HasSecret}}已设置，留空则不变{{else}}未设置{{end}}">
-      {{if .Cred.HasSecret}}<span class="check"><input type="checkbox" name="clear_password" value="1"> 清除已存的密码</span>{{end}}
-    </label>
-    <label class="wide" data-for="key">密钥
-      <select name="key"><option value="">—</option>{{$k := .Cred.KeyID}}{{range .Keys}}<option value="{{.ID}}"{{if eq .ID $k}} selected{{end}}>{{.Name}}</option>{{end}}</select>
-    </label>
-  </div>
-  <div class="row">
-    <button class="primary">保存</button>
-    {{if .Cred.ID}}<a class="button" href="/s/{{$sp}}/keys">取消</a>{{end}}
-  </div>
-</form>
-{{end}}
-
-<section class="card" id="proxies">
-  <h2>代理 <span class="count">{{len .Proxies}}</span></h2>
-  <p class="sub">主机可以经 SOCKS 代理连接（在主机设置或批量设置里选）。网页终端和 NextShell 都会走它。</p>
-  {{if .Proxies}}
-  <table class="plain">
-    <thead><tr><th>名称</th><th>地址</th><th>认证</th><th>在用</th>{{if $w}}<th></th>{{end}}</tr></thead>
-    <tbody>{{range .Proxies}}<tr>
-      <td><b>{{.Name}}</b></td>
-      <td class="mono">{{if eq .Kind "socks4"}}socks4{{else}}socks5{{end}}://{{.Host}}:{{.Port}}</td>
-      <td class="muted">{{if .User}}{{.User}}{{if .HasSecret}} · 已存密码{{end}}{{else}}无{{end}}</td>
-      <td class="muted">{{if .UsedBy}}{{len .UsedBy}} 台主机{{else}}—{{end}}</td>
-      {{if $w}}<td class="right nowrap"><a class="button" href="/s/{{$sp}}/keys?proxy={{.ID}}#proxy-form">编辑</a>
-        <form method="post" action="/s/{{$sp}}/proxies/{{.ID}}/delete" class="inline-block" data-confirm="删除代理「{{.Name}}」？">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button class="danger"{{if .UsedBy}} disabled title="还有主机在用"{{end}}>删除</button>
-        </form></td>{{end}}
-    </tr>{{end}}</tbody>
-  </table>
-  {{else}}<p class="muted">还没有代理。</p>{{end}}
-</section>
-
-{{if $w}}
-<form method="post" action="/s/{{$sp}}/proxies" class="card form" id="proxy-form" autocomplete="off">
-  <h2>{{if .Proxy.ID}}编辑代理「{{.Proxy.Name}}」{{else}}新建代理{{end}}</h2>
-  <input type="hidden" name="csrf" value="{{$.CSRF}}">
-  <input type="hidden" name="id" value="{{.Proxy.ID}}">
-  <input type="hidden" name="revision" value="{{.Proxy.Revision}}">
-  <div class="grid">
-    <label class="wide">名称<input name="name" value="{{.Proxy.Name}}" required maxlength="200" placeholder="例如 跳板-socks"></label>
-    <label>类型<select name="kind"><option value="socks5">SOCKS5</option><option value="socks4"{{if eq .Proxy.Kind "socks4"}} selected{{end}}>SOCKS4</option></select></label>
-    <label>端口<input name="port" value="{{.Proxy.Port}}" required inputmode="numeric" class="mono"></label>
-    <label class="wide">地址<input name="host" value="{{.Proxy.Host}}" required class="mono" spellcheck="false"></label>
-    <label>用户<input name="user" value="{{.Proxy.User}}" class="mono" spellcheck="false" placeholder="无需认证则留空"></label>
-    <label>密码<input name="password" type="password" autocomplete="new-password" placeholder="{{if .Proxy.HasSecret}}已设置，留空则不变{{else}}未设置{{end}}">
-      {{if .Proxy.HasSecret}}<span class="check"><input type="checkbox" name="clear_password" value="1"> 清除</span>{{end}}</label>
-  </div>
-  <div class="row"><button class="primary">保存</button>{{if .Proxy.ID}}<a class="button" href="/s/{{$sp}}/keys#proxies">取消</a>{{end}}</div>
-</form>
-{{end}}
 {{end}}{{template "bottom" .}}{{end}}

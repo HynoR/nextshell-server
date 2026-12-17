@@ -8,45 +8,78 @@
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <script src="/static/panel.js" defer></script>
 </head>
-<body{{if not .Account.ID}} class="bare"{{end}}>
-{{if .Account.ID}}
-<header class="bar">
-  <a class="brand" href="/"><img src="/static/icon.svg" alt="" width="22" height="22"><span>NextShell <b>Panel</b></span></a>
-  <nav class="links">
-    {{if .Admin}}<a href="/admin/spaces"{{if eq .Section "spaces"}} aria-current="page"{{end}}>共享空间</a>
-    <a href="/admin/accounts"{{if eq .Section "accounts"}} aria-current="page"{{end}}>账号</a>
-    <a href="/admin/log"{{if eq .Section "log"}} aria-current="page"{{end}}>记录</a>{{end}}
-    <a href="/me" class="who"{{if eq .Section "me"}} aria-current="page"{{end}}>{{.Account.Name}} <span class="role">{{roleName .Account.Role}}</span></a>
-    <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="link">退出</button></form>
-  </nav>
-</header>
-<div class="shell">
-<aside class="spaces" aria-label="空间">
-  <h2>空间</h2>
-  <ul>
-  {{range .Spaces}}<li><a href="/s/{{.ID}}"{{if .Current}} aria-current="page"{{end}}><span class="ico {{if .Personal}}personal{{else if .Locked}}locked{{else}}shared{{end}}" aria-hidden="true"></span><span class="name">{{.Name}}</span>{{if .Locked}}<span class="tag">只读</span>{{end}}</a></li>
-  {{else}}<li class="empty">没有空间</li>{{end}}
-  </ul>
-</aside>
+{{if .Account.ID}}<body class="app">
+{{template "sidebar" .}}
 <main>
-{{else}}
-<main class="center">
-{{end}}
 {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
-{{end}}
+{{else}}<body class="bare">
+<main>
+{{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+{{end}}{{end}}
 
 {{define "bottom"}}
 </main>
-{{if .Account.ID}}</div>{{end}}
 </body>
 </html>
 {{end}}
 
+{{define "brand"}}<a class="brand" href="/"><b class="logo" aria-hidden="true">›_</b>NextShell Panel</a>{{end}}
+
+{{define "sidebar"}}<div class="side">
+<div class="side-head">{{template "brand"}}
+  <input type="checkbox" id="menu" class="sr toggle" aria-label="展开菜单"><label for="menu" class="button quiet menu-button" aria-hidden="true">{{icon "menu"}}</label>
+</div>
+<nav class="side-body" aria-label="导航">
+{{$on := .Section}}
+{{with .Nav}}{{if .Space.ID}}
+<details class="menu switch">
+  <summary>{{icon "space"}}<span class="grow"><small>{{if .Space.Personal}}私人空间{{else}}共享空间{{if .Space.Locked}} · 只读{{end}}{{end}}</small>{{.Space.Name}}</span>{{icon "down"}}</summary>
+  <ul>{{range .Spaces}}<li><a href="/s/{{.ID}}"{{if .Current}} aria-current="true"{{end}}>{{if .Personal}}{{icon "user"}}{{else}}{{icon "space"}}{{end}}<span class="grow">{{.Name}}</span>{{if .Locked}}<em>只读</em>{{else if .Personal}}<em>私人</em>{{end}}</a></li>{{end}}</ul>
+</details>
+{{$s := .Space.ID}}
+<a href="/s/{{$s}}"{{if eq $on "hosts"}} aria-current="page"{{end}}>{{icon "host"}}<span class="grow">主机</span><em>{{num (index .Counts "connection")}}</em></a>
+<a href="/s/{{$s}}/commands"{{if eq $on "commands"}} aria-current="page"{{end}}>{{icon "cmd"}}<span class="grow">命令</span><em>{{num (index .Counts "command")}}</em></a>
+<h2>登录资料</h2>
+<a href="/s/{{$s}}/keys"{{if eq $on "keys"}} aria-current="page"{{end}}>{{icon "key"}}<span class="grow">密钥</span><em>{{num (index .Counts "key")}}</em></a>
+<a href="/s/{{$s}}/credentials"{{if eq $on "creds"}} aria-current="page"{{end}}>{{icon "cred"}}<span class="grow">凭据</span><em>{{num (index .Counts "credential")}}</em></a>
+<a href="/s/{{$s}}/proxies"{{if eq $on "proxies"}} aria-current="page"{{end}}>{{icon "proxy"}}<span class="grow">代理</span><em>{{num (index .Counts "proxy")}}</em></a>
+{{end}}{{if $.Admin}}
+<h2>面板管理</h2>
+<a href="/admin/spaces"{{if eq $on "spaces"}} aria-current="page"{{end}}>{{icon "space"}}<span class="grow">共享空间</span><em>{{num .Shared}}</em></a>
+<a href="/admin/accounts"{{if eq $on "accounts"}} aria-current="page"{{end}}>{{icon "user"}}<span class="grow">账号</span><em>{{num .Accounts}}</em></a>
+<a href="/admin/log"{{if eq $on "log"}} aria-current="page"{{end}}>{{icon "log"}}<span class="grow">记录</span></a>
+{{end}}{{end}}
+<div class="me">
+  <a href="/me"{{if eq $on "me"}} aria-current="page"{{end}} title="我的账号">{{icon "user"}}<span class="grow">{{.Account.Name}}</span><em>{{roleName .Account.Role}}</em></a>
+  <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="quiet" title="退出登录">{{icon "out"}}<span>退出</span></button></form>
+</div>
+</nav>
+</div>{{end}}
+
+{{/* The search box of a list page. The "?" keeps the action from reading like the page's own form's; a
+     GET form replaces the query anyway. */}}
+{{define "search"}}<form method="get" action="{{.List.Path}}?" class="search" role="search">{{icon "search"}}<input type="search" name="q" value="{{.List.Keep.Get "q"}}" placeholder="{{.Hint}}" aria-label="{{.Hint}}">{{range .List.Hidden "q"}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}</form>{{end}}
+
+{{/* The foot of every list: what is shown of how much, page size, pages. */}}
+{{define "pager"}}<footer class="pager">
+{{if eq .Pages 1}}<span class="grow">共 {{num .Total}} {{.Unit}}{{.What}}</span>{{else}}<span class="grow">第 {{num .From}}–{{num .To}} {{.Unit}}，共 {{num .Total}} {{.Unit}}</span>{{end}}
+{{if .Paged}}{{$l := .}}
+<form method="get" action="{{.Path}}?" class="sizes"><label>每页 <select name="size" data-auto>{{range .Sizes}}<option{{if eq . $l.Size}} selected{{end}}>{{.}}</option>{{end}}</select></label>{{range .Hidden "size"}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<noscript><button>确定</button></noscript></form>
+<nav aria-label="分页">
+{{if gt .Page 1}}<a class="button" rel="prev" href="{{.At (add .Page -1)}}">上一页</a>{{else}}<span class="button off">上一页</span>{{end}}
+{{range .Numbers}}{{if eq . 0}}<i>…</i>{{else if eq . $l.Page}}<a class="button now" aria-current="page" href="{{$l.At .}}">{{.}}</a>{{else}}<a class="button number" href="{{$l.At .}}" aria-label="第 {{.}} 页">{{.}}</a>{{end}}{{end}}
+{{if lt .Page .Pages}}<a class="button" rel="next" href="{{.At (add .Page 1)}}">下一页</a>{{else}}<span class="button off">下一页</span>{{end}}
+</nav>{{end}}
+</footer>{{end}}
+
+{{define "lacks"}}{{if eq . "key"}}<mark title="要用密钥登录，还没有选密钥">缺密钥</mark>{{else if eq . "password"}}<mark title="没有存密码：NextShell 连接时会问，网页终端连不上">未存密码</mark>{{end}}{{end}}
+
+{{/* How a host logs in: what is missing first. */}}
+{{define "how"}}{{if .Lacks}}{{template "lacks" .Lacks}}{{if .CredentialName}} <small class="cut">凭据 · {{.CredentialName}}</small>{{end}}{{else}}<span class="cut" title="{{.Login}}">{{.Login}}</span>{{end}}{{end}}
+
 {{define "error"}}{{template "top" .}}
-<section class="card narrow">
-  <h1>{{.Title}}</h1>
-  <p>{{.Message}}</p>
-  <p><a href="/">回到首页</a></p>
-</section>
+<header><h1>{{.Title}}</h1></header>
+<div class="body"><p>{{.Message}}</p><p><a class="button" href="/">回到首页</a></p></div>
 {{template "bottom" .}}{{end}}

@@ -2,28 +2,31 @@ package web
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"nextshell.dev/panel/internal/store"
 	"nextshell.dev/panel/internal/terminal"
 	"nextshell.dev/v2/syncapi"
 )
 
-// Keys and credentials of a space. A private key goes in once, is checked, and is never shown again:
-// the page shows its public half and fingerprint, NextShell gets it by syncing, and the web terminal
-// uses it on the server. Anything in use cannot be deleted here, so no host is left pointing at
-// nothing.
+// Keys, credentials and proxies of a space, a page each. A private key goes in once, is checked, and is
+// never shown again: the page shows its public half and fingerprint, NextShell gets it by syncing, and
+// the web terminal uses it on the server. Anything in use cannot be deleted here, so no host is left
+// pointing at nothing.
 
 type keyView struct {
 	ID, Name, Type, Fingerprint, Public string
 	Bits                                int
 	Revision                            int64
 	UpdatedAt, UpdatedBy                string
-	UsedBy                              []string
+	uses
 }
 
 type credView struct {
@@ -31,32 +34,49 @@ type credView struct {
 	HasSecret                            bool
 	Revision                             int64
 	UpdatedAt, UpdatedBy                 string
-	UsedBy                               []string
+	uses
 }
 
-type keysData struct {
-	Space    navSpace
-	Writable bool
-	Keys     []keyView
-	Creds    []credView
-	Cred     credView // the credential form: empty for a new one
-	Proxies  []proxyView
-	Proxy    proxyView // the proxy form
-	Form     map[string]string
+// uses is what a key, credential or proxy is used by.
+type uses struct{ Hosts, Creds []string } // names
+
+func (u uses) Used() bool { return len(u.Hosts)+len(u.Creds) > 0 }
+
+// Text counts them; there can be hundreds, so names are not listed.
+func (u uses) Text(sep string) string {
+	var out []string
+	if n := len(u.Hosts); n > 0 {
+		out = append(out, num(n)+" 台主机")
+	}
+	if n := len(u.Creds); n > 0 {
+		out = append(out, num(n)+" 个凭据")
+	}
+	return strings.Join(out, sep)
+}
+
+func (u uses) sort() { sort.Strings(u.Hosts); sort.Strings(u.Creds) }
+
+// names is a few of them, for the message that refuses a deletion.
+func (u uses) names() string {
+	out := append([]string{}, u.Hosts...)
+	for _, n := range u.Creds {
+		out = append(out, "凭据 "+n)
+	}
+	return few(out)
 }
 
 func (c *contents) keyViews() ([]keyView, []credView) {
 	var keys []keyView
 	var creds []credView
-	used := map[string][]string{}
+	ofCred, ofKey := map[string]uses{}, map[string]uses{}
 	for _, h := range c.hosts {
 		if h.CredentialID != "" {
-			used["credential:"+h.CredentialID] = append(used["credential:"+h.CredentialID], h.Name)
+			ofCred[h.CredentialID] = uses{Hosts: append(ofCred[h.CredentialID].Hosts, h.Name)}
 		}
 		// Any keyId counts, whatever the auth: NextShell keeps a host's reference to a deleted key and
 		// then cannot save that host (storage refuses a key that is gone).
 		if h.KeyID != "" {
-			used["key:"+h.KeyID] = append(used["key:"+h.KeyID], h.Name)
+			ofKey[h.KeyID] = uses{Hosts: append(ofKey[h.KeyID].Hosts, h.Name)}
 		}
 	}
 	names := map[string]string{}
@@ -87,22 +107,58 @@ func (c *contents) keyViews() ([]keyView, []credView) {
 				HasSecret: r.Secret != nil && *r.Secret != "", Revision: r.Revision, UpdatedAt: r.UpdatedAt, UpdatedBy: r.UpdatedBy.Name}
 			cv.KeyName = names[cv.KeyID]
 			if cv.KeyID != "" {
-				used["key:"+cv.KeyID] = append(used["key:"+cv.KeyID], "凭据 "+cv.Name)
+				u := ofKey[cv.KeyID]
+				u.Creds = append(u.Creds, cv.Name)
+				ofKey[cv.KeyID] = u
 			}
 			creds = append(creds, cv)
 		}
 	}
 	for i := range keys {
-		keys[i].UsedBy = used["key:"+keys[i].ID]
-		sort.Strings(keys[i].UsedBy)
+		keys[i].uses = ofKey[keys[i].ID]
+		keys[i].sort()
 	}
 	for i := range creds {
-		creds[i].UsedBy = used["credential:"+creds[i].ID]
-		sort.Strings(creds[i].UsedBy)
+		creds[i].uses = ofCred[creds[i].ID]
+		creds[i].sort()
 	}
-	sort.Slice(keys, func(i, j int) bool { return strings.ToLower(keys[i].Name) < strings.ToLower(keys[j].Name) })
-	sort.Slice(creds, func(i, j int) bool { return strings.ToLower(creds[i].Name) < strings.ToLower(creds[j].Name) })
+	sort.Slice(keys, func(i, j int) bool { return byName(keys[i].Name, keys[i].ID, keys[j].Name, keys[j].ID) })
+	sort.Slice(creds, func(i, j int) bool { return byName(creds[i].Name, creds[i].ID, creds[j].Name, creds[j].ID) })
 	return keys, creds
+}
+
+// What the three pages share: a table, and a drawer that shows one record, edits it, or makes a new one.
+type materialData struct {
+	Space    navSpace
+	Writable bool
+	List     list
+	Open     bool   // an existing record's drawer
+	New      string // the drawer of a new one; for keys "add" or "generate"
+	Form     url.Values
+}
+
+// material starts a page's data: contents, list state, and which drawer is asked for (its record's ID).
+// form, when given, is what was typed into a form that failed; secrets in it are never shown again.
+func (s *Server) material(r *http.Request, v session, sp store.Space, page, unit, what string, form url.Values) (d materialData, c *contents, open string, err error) {
+	c, err = s.contents(sp.ID)
+	d = materialData{Space: navOf(v, sp), Writable: writable(v, sp), List: newList(r, "/s/"+sp.ID+"/"+page, unit, "q"), Form: form}
+	d.List.What = what
+	open = r.URL.Query().Get("open")
+	if d.Writable {
+		d.New = r.URL.Query().Get("new")
+	}
+	if form != nil {
+		if open = form.Get("id"); open == "" {
+			d.New = "1"
+		}
+	}
+	return d, c, open, err
+}
+
+type keysData struct {
+	materialData
+	Keys []keyView
+	Key  keyView
 }
 
 func (s *Server) keysPage(w http.ResponseWriter, r *http.Request, v session) {
@@ -110,54 +166,125 @@ func (s *Server) keysPage(w http.ResponseWriter, r *http.Request, v session) {
 	if !ok {
 		return
 	}
-	s.showKeys(w, r, v, sp.ID, http.StatusOK, "", nil)
+	// Keys, credentials and proxies were one page once: its links go on working.
+	for old, page := range map[string]string{"cred": "/credentials", "proxy": "/proxies"} {
+		if r.URL.Query().Has(old) {
+			http.Redirect(w, r, backTo("/s/"+sp.ID+page, "", param{"open", r.URL.Query().Get(old)}), http.StatusSeeOther)
+			return
+		}
+	}
+	s.showKeys(w, r, v, sp, http.StatusOK, "", nil)
 }
 
-// showKeys renders the page; form, when given, is what was typed into a form that failed.
-func (s *Server) showKeys(w http.ResponseWriter, r *http.Request, v session, space string, status int, msg string, form map[string]string) {
-	sp, _, e := s.Store.Space(space)
+func (s *Server) showKeys(w http.ResponseWriter, r *http.Request, v session, sp store.Space, status int, msg string, form url.Values) {
+	m, c, open, e := s.material(r, v, sp, "keys", "把", "密钥。私钥存入后不再显示", form)
 	if e != nil {
 		s.internal(w, e)
 		return
 	}
-	c, e := s.contents(sp.ID)
+	d := keysData{materialData: m}
+	if d.New != "" && form.Get("generate") != "" {
+		d.New = "generate"
+	}
+	keys, _ := c.keyViews()
+	for _, k := range keys {
+		if k.ID == open {
+			d.Key, d.Open = k, true
+		}
+		if contains(d.List.Keep.Get("q"), k.Name, k.Fingerprint) {
+			d.Keys = append(d.Keys, k)
+		}
+	}
+	from, to := d.List.cut(len(d.Keys))
+	d.Keys = d.Keys[from:to]
+	s.render(w, r, status, "keys", v, page{Title: "密钥 · " + d.Space.Name, Section: "keys", Error: msg, Data: d})
+}
+
+type credsData struct {
+	materialData
+	Creds []credView
+	Cred  credView
+	Keys  []option
+}
+
+func (s *Server) credentialsPage(w http.ResponseWriter, r *http.Request, v session) {
+	if sp, ok := s.space(w, r, v); ok {
+		s.showCreds(w, r, v, sp, http.StatusOK, "", nil)
+	}
+}
+
+func (s *Server) showCreds(w http.ResponseWriter, r *http.Request, v session, sp store.Space, status int, msg string, form url.Values) {
+	m, c, open, e := s.material(r, v, sp, "credentials", "个", "凭据。改一次，用它的主机都跟着变", form)
 	if e != nil {
 		s.internal(w, e)
 		return
 	}
-	d := keysData{Space: navSpace{ID: sp.ID, Name: spaceName(sp), Personal: sp.Owner != "", Locked: !writable(v, sp)}, Writable: writable(v, sp), Form: form}
-	d.Keys, d.Creds = c.keyViews()
-	d.Proxies = c.proxyViews()
-	d.Cred.Auth, d.Proxy.Kind, d.Proxy.Port = "password", "socks5", 1080
-	wantProxy := r.URL.Query().Get("proxy")
-	if form != nil {
-		wantProxy = form["proxy_id"]
-	}
-	for _, p := range d.Proxies {
-		if p.ID == wantProxy {
-			d.Proxy = p
+	d := credsData{materialData: m, Keys: c.keys}
+	d.Cred.Auth = "password"
+	_, creds := c.keyViews()
+	for _, cr := range creds {
+		if cr.ID == open {
+			d.Cred, d.Open = cr, true
+		}
+		if contains(d.List.Keep.Get("q"), cr.Name, cr.User, cr.KeyName) {
+			d.Creds = append(d.Creds, cr)
 		}
 	}
-	if form != nil && form["form"] == "proxy" {
-		d.Proxy.Name, d.Proxy.Kind, d.Proxy.Host, d.Proxy.User = form["name"], form["kind"], form["host"], form["user"]
-		d.Proxy.Port, _ = strconv.Atoi(form["port"])
-	}
-	want := r.URL.Query().Get("cred")
 	if form != nil {
-		want = form["cred_id"]
-	}
-	for _, cr := range d.Creds {
-		if cr.ID == want {
-			d.Cred = cr
+		d.Cred.Name, d.Cred.User, d.Cred.Auth, d.Cred.KeyID = form.Get("name"), form.Get("user"), form.Get("auth"), form.Get("key")
+		if d.Open {
+			d.Cred.Revision, _ = strconv.ParseInt(form.Get("revision"), 10, 64) // still the one it was opened on
+		} else {
+			d.New = "1" // it is gone: what was typed can still be saved as a new one
 		}
 	}
-	if form != nil && form["form"] == "cred" {
-		d.Cred.Name, d.Cred.User, d.Cred.Auth, d.Cred.KeyID = form["name"], form["user"], form["auth"], form["key"]
-	}
-	s.render(w, r, status, "keys", v, page{Title: "密钥和凭据 · " + d.Space.Name, Error: msg, Data: d})
+	from, to := d.List.cut(len(d.Creds))
+	d.Creds = d.Creds[from:to]
+	s.render(w, r, status, "credentials", v, page{Title: "凭据 · " + d.Space.Name, Section: "creds", Error: msg, Data: d})
 }
 
-func (s *Server) keysBack(sp string) string { return "/s/" + sp + "/keys" }
+type proxiesData struct {
+	materialData
+	Proxies []proxyView
+	Proxy   proxyView
+	Port    string // as typed, when a form failed
+}
+
+func (s *Server) proxiesPage(w http.ResponseWriter, r *http.Request, v session) {
+	if sp, ok := s.space(w, r, v); ok {
+		s.showProxies(w, r, v, sp, http.StatusOK, "", nil)
+	}
+}
+
+func (s *Server) showProxies(w http.ResponseWriter, r *http.Request, v session, sp store.Space, status int, msg string, form url.Values) {
+	m, c, open, e := s.material(r, v, sp, "proxies", "个", "代理。网页终端和 NextShell 都会走它", form)
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	d := proxiesData{materialData: m}
+	d.Proxy.Kind, d.Proxy.Port = "socks5", 1080
+	for _, p := range c.proxyViews() {
+		if p.ID == open {
+			d.Proxy, d.Open = p, true
+		}
+		if contains(d.List.Keep.Get("q"), p.Name, p.Host, p.User) {
+			d.Proxies = append(d.Proxies, p)
+		}
+	}
+	d.Port = strconv.Itoa(d.Proxy.Port)
+	if form != nil {
+		d.Proxy.Name, d.Proxy.Kind, d.Proxy.Host, d.Proxy.User, d.Port = form.Get("name"), form.Get("kind"), form.Get("host"), form.Get("user"), form.Get("port")
+		if d.Open {
+			d.Proxy.Revision, _ = strconv.ParseInt(form.Get("revision"), 10, 64)
+		} else {
+			d.New = "1"
+		}
+	}
+	from, to := d.List.cut(len(d.Proxies))
+	d.Proxies = d.Proxies[from:to]
+	s.render(w, r, status, "proxies", v, page{Title: "代理 · " + d.Space.Name, Section: "proxies", Error: msg, Data: d})
+}
 
 func now() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000Z") }
 
@@ -168,8 +295,8 @@ func (s *Server) addKey(w http.ResponseWriter, r *http.Request, v session) {
 	}
 	f := r.PostForm
 	name, gen := strings.TrimSpace(f.Get("name")), f.Get("generate")
-	form := map[string]string{"form": "key", "name": name, "generate": gen}
-	bad := func(msg string) { s.showKeys(w, r, v, sp.ID, http.StatusBadRequest, msg, form) }
+	form := url.Values{"name": {name}, "generate": {gen}}
+	bad := func(msg string) { s.showKeys(w, r, v, sp, http.StatusBadRequest, msg, form) }
 	if name == "" || len(name) > 200 {
 		bad("请给密钥起个名字（200 字以内）")
 		return
@@ -221,51 +348,50 @@ func (s *Server) addKey(w http.ResponseWriter, r *http.Request, v session) {
 	if gen != "" {
 		done = "已生成密钥 " + name
 	}
-	s.done(w, r, s.keysBack(sp.ID)+"#key-"+id, done)
+	// Its drawer shows the public half, which now has to get onto the hosts.
+	s.done(w, r, back(r, "/s/"+sp.ID+"/keys", param{"open", id}), done)
 }
 
+// renameKey changes a key's name, keeping everything else, its secret included.
 func (s *Server) renameKey(w http.ResponseWriter, r *http.Request, v session) {
 	sp, ok := s.writableSpace(w, r, v)
 	if !ok {
 		return
 	}
-	name := strings.TrimSpace(r.PostFormValue("name"))
+	id, name := r.PathValue("id"), strings.TrimSpace(r.PostFormValue("name"))
+	bad := func(msg string) {
+		s.showKeys(w, r, v, sp, http.StatusBadRequest, msg, url.Values{"id": {id}, "name": {name}})
+	}
 	if name == "" || len(name) > 200 {
-		s.done(w, r, s.keysBack(sp.ID), "密钥名不能为空")
+		bad("密钥名不能为空（200 字以内）")
 		return
 	}
-	s.rename(w, r, v, sp.ID, "key", r.PathValue("id"), name)
-}
-
-// rename changes the name of a record, keeping everything else, its secret included.
-func (s *Server) rename(w http.ResponseWriter, r *http.Request, v session, space, kind, id, name string) {
-	sp, _, e := s.Store.Space(space)
+	rec, ok, e := s.Store.Record(sp.ID, "key", id)
 	if e != nil {
 		s.internal(w, e)
 		return
 	}
-	rec, ok, e := s.Store.Record(space, kind, id)
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
+	list := "/s/" + sp.ID + "/keys"
 	var data map[string]json.RawMessage
 	if !ok || json.Unmarshal(rec.Data, &data) != nil {
-		s.done(w, r, s.keysBack(space), "它已经不在了")
+		s.refuse(w, r, back(r, list), "它已经不在了")
 		return
 	}
 	data["name"], _ = json.Marshal(name)
 	raw, _ := json.Marshal(data)
-	msg, e := s.push(sp, v, syncapi.Change{Kind: kind, ID: id, BaseRevision: rec.Revision, Data: raw, Secret: rec.Secret})
+	msg, e := s.push(sp, v, syncapi.Change{Kind: "key", ID: id, BaseRevision: rec.Revision, Data: raw, Secret: rec.Secret})
 	if e != nil {
 		s.internal(w, e)
 		return
 	}
-	if msg == "" {
-		msg = "已改名为 " + name
+	if msg != "" {
+		bad(msg)
+		return
 	}
-	s.done(w, r, s.keysBack(space), msg)
+	s.done(w, r, back(r, list, param{"open", id}), "已改名为 "+name)
 }
+
+var materialPages = map[string]string{"key": "/keys", "credential": "/credentials", "proxy": "/proxies"}
 
 func (s *Server) deleteKeyOrCredential(kind string) handler {
 	return func(w http.ResponseWriter, r *http.Request, v session) {
@@ -273,7 +399,7 @@ func (s *Server) deleteKeyOrCredential(kind string) handler {
 		if !ok {
 			return
 		}
-		back, id := s.keysBack(sp.ID), r.PathValue("id")
+		list, id := "/s/"+sp.ID+materialPages[kind], r.PathValue("id")
 		c, e := s.contents(sp.ID)
 		if e != nil {
 			s.internal(w, e)
@@ -281,29 +407,29 @@ func (s *Server) deleteKeyOrCredential(kind string) handler {
 		}
 		keys, creds := c.keyViews()
 		var name string
-		var used []string
+		var used uses
 		found := false
 		for _, k := range keys {
 			if kind == "key" && k.ID == id {
-				name, used, found = k.Name, k.UsedBy, true
+				name, used, found = k.Name, k.uses, true
 			}
 		}
 		for _, cr := range creds {
 			if kind == "credential" && cr.ID == id {
-				name, used, found = cr.Name, cr.UsedBy, true
+				name, used, found = cr.Name, cr.uses, true
 			}
 		}
 		for _, p := range c.proxyViews() {
 			if kind == "proxy" && p.ID == id {
-				name, used, found = p.Name, p.UsedBy, true
+				name, used, found = p.Name, p.uses, true
 			}
 		}
 		if !found {
-			s.done(w, r, back, "它已经不在了")
+			s.refuse(w, r, back(r, list), "它已经不在了")
 			return
 		}
-		if len(used) > 0 {
-			s.done(w, r, back, "「"+name+"」还在被使用（"+strings.Join(used, "、")+"），先让它们改用别的")
+		if used.Used() {
+			s.refuse(w, r, back(r, list, param{"open", id}), "「"+name+"」还在被使用（"+used.names()+"），先让它们改用别的")
 			return
 		}
 		msg, e := s.push(sp, v, syncapi.Change{Kind: kind, ID: id, BaseRevision: c.recs[kind+":"+id].Revision, Deleted: true})
@@ -311,10 +437,11 @@ func (s *Server) deleteKeyOrCredential(kind string) handler {
 			s.internal(w, e)
 			return
 		}
-		if msg == "" {
-			msg = "已删除 " + name
+		if msg != "" {
+			s.refuse(w, r, back(r, list, param{"open", id}), msg)
+			return
 		}
-		s.done(w, r, back, msg)
+		s.done(w, r, back(r, list), "已删除 "+name)
 	}
 }
 
@@ -326,8 +453,7 @@ func (s *Server) saveCredential(w http.ResponseWriter, r *http.Request, v sessio
 	f := r.PostForm
 	id, name, user, auth, key := f.Get("id"), strings.TrimSpace(f.Get("name")), strings.TrimSpace(f.Get("user")), f.Get("auth"), f.Get("key")
 	rev, _ := strconv.ParseInt(f.Get("revision"), 10, 64)
-	form := map[string]string{"form": "cred", "cred_id": id, "name": name, "user": user, "auth": auth, "key": key}
-	bad := func(msg string) { s.showKeys(w, r, v, sp.ID, http.StatusBadRequest, msg, form) }
+	bad := func(msg string) { s.showCreds(w, r, v, sp, http.StatusBadRequest, msg, f) }
 	switch {
 	case name == "" || len(name) > 200:
 		bad("请填写凭据名称（200 字以内）")
@@ -391,7 +517,7 @@ func (s *Server) saveCredential(w http.ResponseWriter, r *http.Request, v sessio
 		bad(msg)
 		return
 	}
-	s.done(w, r, s.keysBack(sp.ID), "已保存凭据 "+name+"，用它的主机都会按新设置连接")
+	s.done(w, r, back(r, "/s/"+sp.ID+"/credentials"), "已保存凭据 "+name+"，用它的主机都会按新设置连接")
 }
 
 // Proxies: SOCKS proxies hosts connect through. The password is kept like any other.
@@ -401,14 +527,22 @@ type proxyView struct {
 	Port                       int
 	HasSecret                  bool
 	Revision                   int64
-	UsedBy                     []string
+	uses
+}
+
+func (p proxyView) Address() string {
+	kind := "socks5"
+	if p.Kind == "socks4" {
+		kind = p.Kind
+	}
+	return kind + "://" + net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
 }
 
 func (c *contents) proxyViews() []proxyView {
-	used := map[string][]string{}
+	used := map[string]uses{}
 	for _, h := range c.hosts {
 		if h.ProxyID != "" {
-			used[h.ProxyID] = append(used[h.ProxyID], h.Name)
+			used[h.ProxyID] = uses{Hosts: append(used[h.ProxyID].Hosts, h.Name)}
 		}
 	}
 	var out []proxyView
@@ -421,11 +555,11 @@ func (c *contents) proxyViews() []proxyView {
 		var port int
 		json.Unmarshal(m["port"], &port)
 		p := proxyView{ID: rid, Name: str(m, "name"), Kind: str(m, "kind"), Host: str(m, "host"), User: str(m, "user"), Port: port,
-			HasSecret: r.Secret != nil && *r.Secret != "", Revision: r.Revision, UsedBy: used[rid]}
-		sort.Strings(p.UsedBy)
+			HasSecret: r.Secret != nil && *r.Secret != "", Revision: r.Revision, uses: used[rid]}
+		p.sort()
 		out = append(out, p)
 	}
-	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
+	sort.Slice(out, func(i, j int) bool { return byName(out[i].Name, out[i].ID, out[j].Name, out[j].ID) })
 	return out
 }
 
@@ -438,8 +572,7 @@ func (s *Server) saveProxy(w http.ResponseWriter, r *http.Request, v session) {
 	id, name, kind, host, user := f.Get("id"), strings.TrimSpace(f.Get("name")), f.Get("kind"), strings.TrimSpace(f.Get("host")), strings.TrimSpace(f.Get("user"))
 	port, perr := strconv.Atoi(strings.TrimSpace(f.Get("port")))
 	rev, _ := strconv.ParseInt(f.Get("revision"), 10, 64)
-	form := map[string]string{"form": "proxy", "proxy_id": id, "name": name, "kind": kind, "host": host, "port": f.Get("port"), "user": user}
-	bad := func(msg string) { s.showKeys(w, r, v, sp.ID, http.StatusBadRequest, msg, form) }
+	bad := func(msg string) { s.showProxies(w, r, v, sp, http.StatusBadRequest, msg, f) }
 	switch {
 	case name == "" || len(name) > 200:
 		bad("请填写代理名称")
@@ -497,5 +630,5 @@ func (s *Server) saveProxy(w http.ResponseWriter, r *http.Request, v session) {
 		bad(msg)
 		return
 	}
-	s.done(w, r, s.keysBack(sp.ID)+"#proxies", "已保存代理 "+name)
+	s.done(w, r, back(r, "/s/"+sp.ID+"/proxies"), "已保存代理 "+name)
 }

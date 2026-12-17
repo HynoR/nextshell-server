@@ -117,7 +117,7 @@ func (s *Server) trustHost(w http.ResponseWriter, r *http.Request, v session) {
 	id, fp := r.PathValue("id"), strings.TrimSpace(r.PostFormValue("fingerprint"))
 	back := "/s/" + sp.ID + "/hosts/" + id + "/terminal"
 	if !fingerprintRE.MatchString(fp) {
-		s.done(w, r, back, "指纹格式不对")
+		s.refuse(w, r, back, "指纹格式不对")
 		return
 	}
 	rec, ok, e := s.Store.Record(sp.ID, "connection", id)
@@ -422,13 +422,4 @@ func (s *Server) stillAllowed(v session, space string) string {
 		return why
 	}
 	return ""
-}
-
-func (s *Server) terminalLogPage(w http.ResponseWriter, r *http.Request, v session) {
-	list, e := s.Store.TerminalLog(300)
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	s.render(w, r, http.StatusOK, "terminal_log", v, page{Title: "终端记录", Section: "log", Data: list})
 }

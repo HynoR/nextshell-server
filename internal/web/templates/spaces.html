@@ -1,22 +1,51 @@
-{{define "spaces"}}{{template "top" .}}
-<div class="head"><div><h1>共享空间</h1><p class="sub">管理员都能看见并修改所有共享空间；员工只看得见你勾选的空间，并且只读。</p></div></div>
-<section class="card">
-  {{with .Data}}
-  <table class="plain">
-    <thead><tr><th>空间</th><th>主机</th><th>可见的员工</th><th></th></tr></thead>
-    <tbody>{{range .}}<tr>
-      <td><a href="/s/{{.ID}}">{{.Name}}</a></td><td>{{.Hosts}}</td><td>{{.Viewers}}</td>
-      <td class="right"><a href="/admin/spaces/{{.ID}}" class="button">设置</a></td>
+{{define "spaces"}}{{template "top" .}}{{with .Data}}{{$l := .List}}{{$f := .Form}}{{$open := ""}}{{if .Open}}{{$open = .Open.ID}}{{end}}{{$state := ""}}{{with $l.Back}}{{$state = print "?" .}}{{end}}
+<header>
+  <h1>共享空间</h1>
+  {{template "search" (dict "List" .List "Hint" "搜索空间")}}
+  <a class="button primary" href="{{$l.With "new" "1"}}" data-drawer="new-space">新建空间</a>
+</header>
+<div class="split">
+<div class="list">
+  {{if .Rows}}<div class="scroll"><table class="rows">
+    <thead><tr><th>空间</th><th>主机</th><th>能看见的员工</th></tr></thead>
+    <tbody>{{range .Rows}}<tr{{if eq .ID $open}} class="on"{{end}}>
+      <td><a class="name cut" href="/admin/spaces/{{.ID}}{{$state}}" title="{{.Name}}">{{.Name}}</a></td>
+      <td>{{num .Hosts}} 台</td>
+      <td><span class="cut long">{{if .Viewers}}{{range $i, $n := .Viewers}}{{if $i}}、{{end}}{{$n}}{{end}}{{else}}<span class="muted">只有管理员</span>{{end}}</span></td>
     </tr>{{end}}</tbody>
-  </table>
-  {{else}}<p class="muted">还没有共享空间。</p>{{end}}
-</section>
-<section class="card">
-  <h2>新建共享空间</h2>
-  <form method="post" action="/admin/spaces" class="inline">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <input name="name" required maxlength="200" placeholder="例如：生产环境" aria-label="空间名">
-    <button class="primary">新建</button>
+  </table></div>{{else}}<div class="scroll empty"><p>{{if $l.Keep.Get "q"}}没有匹配「{{$l.Keep.Get "q"}}」的空间。{{else}}还没有共享空间。{{end}}</p></div>{{end}}
+  {{template "pager" .List}}
+</div>
+{{if .Open}}<section class="drawer" aria-label="空间 {{.Open.Name}}">
+  <div class="drawer-head"><h2 class="cut">{{.Open.Name}}</h2><a class="button quiet" href="{{$l.URL}}" aria-label="关闭">{{icon "x"}}</a></div>
+  <p>{{num .Open.Hosts}} 台主机 · <a class="link" href="/s/{{.Open.ID}}">打开</a></p>
+  <form method="post" action="/admin/spaces/{{.Open.ID}}/rename" class="fields">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+    <label>名称<span class="pair"><input name="name" value="{{if eq $f.Which "name"}}{{$f.Name}}{{else}}{{.Open.Name}}{{end}}" required maxlength="200"><button>改名</button></span></label>
+  </form>
+  <h3>能看见的员工</h3>
+  <p>员工只能查看和连接。管理员（{{range $i, $a := .Admins}}{{if $i}}、{{end}}{{$a}}{{end}}）总能看见并修改。</p>
+  {{if .Members}}<form method="post" action="/admin/spaces/{{.Open.ID}}/viewers" class="fields">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+    <fieldset class="checks"><legend class="sr">能看见的员工</legend>{{range .Members}}<label class="check"><input type="checkbox" name="viewer" value="{{.ID}}"{{if .Checked}} checked{{end}}> {{.Name}}</label>{{end}}</fieldset>
+    <div><button>保存可见范围</button></div>
+  </form>{{else}}<p>还没有员工账号。</p>{{end}}
+  <h3>删除空间</h3>
+  <p>里面的 {{num .Open.Hosts}} 台主机会一起删除，所有人的 NextShell 下次同步时也会移除它们。不能撤销。</p>
+  <details class="reveal"{{if eq $f.Which "delete"}} open{{end}}><summary class="button danger">删除空间…</summary>
+    <form method="post" action="/admin/spaces/{{.Open.ID}}/delete" class="fields">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+      <label>输入 {{.Open.Name}} 确认<span class="pair"><input name="confirm" value="{{$f.Confirm}}" required autocomplete="off" spellcheck="false"><button class="danger">删除</button></span></label>
+    </form></details>
+</section>{{end}}
+<section class="drawer" id="new-space" aria-label="新建空间"{{if not .New}} hidden{{end}}>
+  <div class="drawer-head"><h2>新建空间</h2><a class="button quiet" href="{{$l.URL}}" aria-label="关闭">{{icon "x"}}</a></div>
+  <form method="post" action="/admin/spaces" class="fields">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+    <label>名称<input name="name" value="{{if .New}}{{$f.Name}}{{end}}" required maxlength="200" placeholder="例如 生产环境"{{if .New}} autofocus{{end}}></label>
+    <p class="hint">管理员都能看见并修改；员工只看得见你勾选的空间，并且只读。新建后勾选。</p>
+    <div><button class="primary">新建</button></div>
   </form>
 </section>
-{{template "bottom" .}}{{end}}
+</div>
+{{end}}{{template "bottom" .}}{{end}}

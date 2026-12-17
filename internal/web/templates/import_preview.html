@@ -1,36 +1,36 @@
 {{define "import_preview"}}{{template "top" .}}{{with .Data}}{{$sp := .Space.ID}}
-<p class="crumb"><a href="/s/{{$sp}}">{{.Space.Name}}</a> / <a href="/s/{{$sp}}/import">从 FinalShell 导入</a> /</p>
-<div class="head"><div>
-  <h1>确认导入 {{.Total}} 台主机</h1>
-  <p class="sub">{{.Groups}} 个目录 · {{.WithPass}} 台带密码 · {{.NeedKey}} 台缺密钥 · {{.NoPass}} 台未存密码{{if .Dupes}} · <b>{{.Dupes}} 台空间里已有</b>{{end}}{{if .Skipped}} · 略过 {{.Skipped}} 个非连接文件{{end}}</p>
-</div></div>
-{{range .Warnings}}<p class="error">读不了：{{.}}</p>{{end}}
-<form method="post" action="/s/{{$sp}}/import/{{.Token}}" class="card form">
-  <input type="hidden" name="csrf" value="{{$.CSRF}}">
-  <div class="grid">
-    <label class="wide">放到
-      <select name="parent"><option value="">空间顶层</option>{{range .Folders}}<option value="{{.ID}}">{{.Path}}</option>{{end}}</select>
-    </label>
-    <label class="wide">再建一个目录装它们
-      <input name="new_folder" value="FinalShell 导入" maxlength="200">
-      <span class="hint">留空则直接放在上面选的位置。FinalShell 里的目录会建在它下面；同名目录会复用，重复导入不会多出一套。</span>
-    </label>
-    <label class="wide">空间里已有的主机（同用户、地址、端口）
-      <select name="dupes"><option value="skip">跳过，不重复导入</option><option value="import">仍然导入一份</option></select>
-    </label>
-  </div>
-  <div class="row"><button class="primary">导入 {{.Total}} 台主机</button><a class="button" href="/s/{{$sp}}/import">重新选择文件</a></div>
-</form>
-<section class="card">
-  <table class="plain">
-    <thead><tr><th>目录</th><th>名称</th><th>登录</th><th>状态</th></tr></thead>
+<header><a class="button quiet" href="/s/{{$sp}}/import" aria-label="重新选择文件">{{icon "left"}}</a><h1>确认导入 {{.Total}} 台主机</h1></header>
+<div class="bar tip"><span>{{.Groups}} 个目录 · {{.WithPass}} 台带密码 · {{.NeedKey}} 台缺密钥 · {{.NoPass}} 台未存密码{{if .Dupes}} · <b>{{.Dupes}} 台空间里已有</b>{{end}}{{if .Skipped}} · 略过 {{.Skipped}} 个非连接文件{{end}}</span></div>
+{{if .Warnings}}<details class="warnings"><summary>{{len .Warnings}} 个文件读不了</summary><ul>{{range .Warnings}}<li>{{.}}</li>{{end}}</ul></details>{{end}}
+<div class="split">
+<div class="list">
+  <div class="scroll"><table>
+    <thead><tr><th class="extra">目录</th><th>名称</th><th>登录</th><th>状态</th></tr></thead>
     <tbody>{{range .Rows}}<tr>
-      <td class="muted">{{or .Folder "—"}}</td>
-      <td><b>{{.Name}}</b>{{if .Dupe}} <span class="tag">已有</span>{{end}}</td>
-      <td class="mono">{{.Address}}</td>
-      <td>{{if eq .State "缺密钥"}}<span class="tag warn">缺密钥</span>{{else if eq .State "未存密码"}}<span class="tag">未存密码</span>{{else}}<span class="muted">带密码</span>{{end}}</td>
+      <td class="muted extra"><span class="cut">{{or .Folder "—"}}</span></td>
+      <td><b class="cut" title="{{.Name}}">{{.Name}}</b>{{if .Dupe}} <mark class="plain">已有</mark>{{end}}</td>
+      <td class="mono"><span class="cut" title="{{.Address}}">{{.Address}}</span></td>
+      <td>{{if eq .State "缺密钥"}}{{template "lacks" "key"}}{{else if eq .State "未存密码"}}{{template "lacks" "password"}}{{else}}<span class="muted">带密码</span>{{end}}</td>
     </tr>{{end}}</tbody>
-  </table>
-  {{if .More}}<p class="muted">还有 {{.More}} 台没列出。</p>{{end}}
+  </table></div>
+  <footer class="pager"><span>共 {{.Total}} 台主机{{if .More}}，还有 {{.More}} 台没列出，会一起导入{{end}}</span></footer>
+</div>
+<section class="drawer beside">
+  <form method="post" action="/s/{{$sp}}/import/{{.Token}}" class="fields">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <h2>导入到</h2>
+    <label>目录
+      <select name="parent"><option value="">空间顶层</option>{{$p := .Parent}}{{range .Folders}}<option value="{{.ID}}"{{if eq .ID $p}} selected{{end}}>{{.Path}}</option>{{end}}</select>
+    </label>
+    <label>再建一个目录装它们
+      <input name="new_folder" value="{{.Folder}}" maxlength="200">
+      <span class="hint">留空则直接放在上面选的位置。FinalShell 里的目录建在它下面；同名目录会复用，重复导入不会多出一套。</span>
+    </label>
+    <label>空间里已有的主机（同用户、地址、端口）
+      <select name="dupes"><option value="skip">跳过，不重复导入</option><option value="import"{{if eq .Dupe "import"}} selected{{end}}>仍然导入一份</option></select>
+    </label>
+    <div class="pair"><button class="primary">导入 {{.Total}} 台主机</button><a class="button" href="/s/{{$sp}}/import">重新选择文件</a></div>
+  </form>
 </section>
+</div>
 {{end}}{{template "bottom" .}}{{end}}

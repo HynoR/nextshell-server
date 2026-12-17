@@ -1,0 +1,45 @@
+{{define "proxies"}}{{template "top" .}}{{with .Data}}{{$sp := .Space.ID}}{{$w := .Writable}}{{$l := .List}}{{$open := ""}}{{if .Open}}{{$open = .Proxy.ID}}{{end}}
+<header>
+  <h1>代理</h1>
+  {{template "search" (dict "List" .List "Hint" "搜索名称、地址、用户")}}
+  {{if $w}}<a class="button primary" href="{{$l.With "new" "1"}}">新建代理</a>{{end}}
+</header>
+<div class="split">
+<div class="list">
+  {{if .Proxies}}<div class="scroll"><table class="rows">
+    <thead><tr><th>名称</th><th>地址</th><th class="extra">认证</th><th>在用</th></tr></thead>
+    <tbody>{{range .Proxies}}<tr{{if eq .ID $open}} class="on"{{end}}>
+      <td><a class="name cut" href="{{$l.With "open" .ID}}" title="{{.Name}}">{{.Name}}</a></td>
+      <td class="mono"><span class="cut">{{.Address}}</span></td>
+      <td class="extra">{{if .User}}{{.User}}{{if .HasSecret}} · 已存密码{{end}}{{else}}无{{end}}</td>
+      <td>{{or (.Text " · ") "没有在用"}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>{{else}}<div class="scroll empty"><p>{{if $l.Keep.Get "q"}}没有匹配「{{$l.Keep.Get "q"}}」的代理。{{else}}还没有代理。主机可以经 SOCKS 代理连接，在主机设置或批量设置里选用。{{end}}</p></div>{{end}}
+  {{template "pager" .List}}
+</div>
+{{if or .Open .New}}<section class="drawer" aria-label="{{if .New}}新建代理{{else}}代理 {{.Proxy.Name}}{{end}}">
+  <div class="drawer-head"><h2 class="cut">{{if .New}}新建代理{{else}}{{.Proxy.Name}}{{end}}</h2><a class="button quiet" href="{{$l.URL}}" aria-label="关闭">{{icon "x"}}</a></div>
+  {{if not .New}}<dl>
+    {{if not $w}}<dt>地址</dt><dd class="mono">{{.Proxy.Address}}</dd>
+    <dt>认证</dt><dd>{{if .Proxy.User}}{{.Proxy.User}}{{if .Proxy.HasSecret}} · 已存密码{{end}}{{else}}无{{end}}</dd>{{end}}
+    <dt>在用</dt><dd>{{or (.Proxy.Text "，") "没有主机在用"}}{{if .Proxy.Hosts}}<br><a class="link" href="/s/{{$sp}}?proxy={{.Proxy.ID}}">查看这些主机</a>{{end}}</dd>
+  </dl>{{end}}
+  {{if $w}}<form method="post" action="/s/{{$sp}}/proxies" class="fields" id="proxy-form" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+    <input type="hidden" name="id" value="{{if not .New}}{{.Proxy.ID}}{{end}}"><input type="hidden" name="revision" value="{{if .New}}0{{else}}{{.Proxy.Revision}}{{end}}">
+    <label>名称<input name="name" value="{{.Proxy.Name}}" required maxlength="200" placeholder="例如 跳板-socks"{{if .New}} autofocus{{end}}></label>
+    <label>类型<select name="kind"><option value="socks5">SOCKS5</option><option value="socks4"{{if eq .Proxy.Kind "socks4"}} selected{{end}}>SOCKS4</option></select></label>
+    <label>地址<input name="host" value="{{.Proxy.Host}}" required class="mono" spellcheck="false"></label>
+    <label>端口<input name="port" value="{{.Port}}" required inputmode="numeric" class="mono"></label>
+    <label>用户<input name="user" value="{{.Proxy.User}}" class="mono" spellcheck="false" placeholder="无需认证则留空"></label>
+    <div class="field"><label>密码<input name="password" type="password" autocomplete="new-password" placeholder="{{if .Proxy.HasSecret}}已设置，留空则不变{{else}}未设置{{end}}"></label>
+      {{if .Proxy.HasSecret}}<label class="check"><input type="checkbox" name="clear_password" value="1"> 清除已存的密码</label>{{end}}</div>
+    <div><button class="primary">保存</button></div>
+  </form>
+  {{if not .New}}<form method="post" action="/s/{{$sp}}/proxies/{{.Proxy.ID}}/delete" class="drawer-foot" data-confirm="删除代理「{{.Proxy.Name}}」？所有人的 NextShell 里它都会消失。">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+    <button class="danger"{{if .Proxy.Used}} disabled{{end}}>删除代理</button>{{if .Proxy.Used}}<small>还有主机在用，不能删除</small>{{end}}
+  </form>{{end}}{{end}}
+</section>{{end}}
+</div>
+{{end}}{{template "bottom" .}}{{end}}

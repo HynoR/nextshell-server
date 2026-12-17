@@ -51,13 +51,61 @@ func (s *Store) audit(x interface {
 // the server's command line.
 func (s *Store) Audit(by Account, e AuditEntry) error { return s.audit(s.db, by, e) }
 
+// LogFilter narrows a log: entries of one account (by the name it had), from a time on. What an entry
+// says is sealed, so it cannot be filtered by here.
+type LogFilter struct {
+	Account string
+	Since   time.Time
+}
+
+func (f LogFilter) where(at string) (string, []any) {
+	q, args := " WHERE 1", []any{}
+	if f.Account != "" {
+		q, args = q+" AND account_name=?", append(args, f.Account)
+	}
+	if !f.Since.IsZero() {
+		q, args = q+" AND "+at+">=?", append(args, stamp(f.Since))
+	}
+	return q, args
+}
+
+func (s *Store) countLog(table, at string, f LogFilter) (n int, err error) {
+	q, args := f.where(at)
+	err = s.db.QueryRow("SELECT count(*) FROM "+table+q, args...).Scan(&n)
+	return n, err
+}
+
+// logNames are the accounts a log mentions, deleted ones included.
+func (s *Store) logNames(table string) ([]string, error) {
+	rows, e := s.db.Query("SELECT DISTINCT account_name FROM " + table + " WHERE account_name<>'' ORDER BY account_name")
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if e = rows.Scan(&n); e != nil {
+			return nil, e
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AuditCount(f LogFilter) (int, error) { return s.countLog("audit_log", "at", f) }
+func (s *Store) AuditNames() ([]string, error)       { return s.logNames("audit_log") }
+
 // AuditLog returns the latest entries, newest first; account, when set, keeps only that account's.
 func (s *Store) AuditLog(limit int, account string) ([]AuditEntry, error) {
-	q, args := "SELECT id,at,account,account_name,body FROM audit_log", []any{}
-	if account != "" {
-		q, args = q+" WHERE account_name=?", append(args, account)
-	}
-	rows, e := s.db.Query(q+" ORDER BY at DESC, rowid DESC LIMIT ?", append(args, limit)...)
+	return s.AuditPage(LogFilter{Account: account}, 0, limit)
+}
+
+// AuditPage returns limit entries from the offset-th newest on; only those are unsealed. Entries of the
+// same moment keep the order they were written in, so pages neither repeat nor skip any.
+func (s *Store) AuditPage(f LogFilter, offset, limit int) ([]AuditEntry, error) {
+	q, args := f.where("at")
+	rows, e := s.db.Query("SELECT id,at,account,account_name,body FROM audit_log"+q+" ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?", append(args, limit, offset)...)
 	if e != nil {
 		return nil, e
 	}

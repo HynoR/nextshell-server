@@ -5,13 +5,13 @@
   const stateEl = document.getElementById("state");
   const again = document.getElementById("reconnect");
   const stop = document.getElementById("disconnect");
-  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  // The page's own colours (panel.css), so that the terminal follows them.
+  const css = getComputedStyle(document.body);
+  const colour = (name) => css.getPropertyValue(name).trim();
   const term = new Terminal({
     fontFamily: '"SF Mono", "JetBrains Mono", Menlo, Consolas, "PingFang SC", monospace',
     fontSize: 14, lineHeight: 1.15, cursorBlink: true, scrollback: 5000, allowProposedApi: false,
-    theme: dark
-      ? { background: "#0d0f12", foreground: "#e6e3dc", cursor: "#2dd4bf", selectionBackground: "#2dd4bf55" }
-      : { background: "#14171c", foreground: "#ebe7df", cursor: "#5eead4", selectionBackground: "#5eead455" },
+    theme: { background: colour("--bg"), foreground: colour("--text"), cursor: colour("--accent"), selectionBackground: colour("--accent") + "55" },
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);

@@ -221,6 +221,61 @@ func (s *Store) Accounts() ([]Account, error) {
 	return out, rows.Err()
 }
 
+func (s *Store) AccountCount() (n int, err error) {
+	err = s.db.QueryRow("SELECT count(*) FROM accounts").Scan(&n)
+	return n, err
+}
+
+// AccountUse is what the accounts page shows beside an account.
+type AccountUse struct {
+	Devices  int      // signed in to NextShell now
+	LastSync string   // of those devices; "" when none has synced
+	Spaces   []string // shared spaces it was let into, by name
+}
+
+// AccountUses returns the use of every account that has any, by account ID.
+func (s *Store) AccountUses() (map[string]*AccountUse, error) {
+	out := map[string]*AccountUse{}
+	of := func(id string) *AccountUse {
+		if out[id] == nil {
+			out[id] = &AccountUse{}
+		}
+		return out[id]
+	}
+	rows, e := s.db.Query("SELECT account,count(*),max(seen_at) FROM devices WHERE revoked=0 GROUP BY account")
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, seen string
+		var n int
+		if e = rows.Scan(&id, &n, &seen); e != nil {
+			return nil, e
+		}
+		u := of(id)
+		u.Devices, u.LastSync = n, seen
+	}
+	if e = rows.Err(); e != nil {
+		return nil, e
+	}
+	rows.Close() // the database has one connection
+	vs, e := s.db.Query("SELECT v.account,s.name FROM viewers v JOIN spaces s ON s.id=v.space ORDER BY s.name")
+	if e != nil {
+		return nil, e
+	}
+	defer vs.Close()
+	for vs.Next() {
+		var id, name string
+		if e = vs.Scan(&id, &name); e != nil {
+			return nil, e
+		}
+		u := of(id)
+		u.Spaces = append(u.Spaces, name)
+	}
+	return out, vs.Err()
+}
+
 func (s *Store) Account(id string) (Account, bool, error) {
 	a := Account{ID: id}
 	e := s.db.QueryRow("SELECT name,role FROM accounts WHERE id=?", id).Scan(&a.Name, &a.Role)
@@ -786,6 +841,25 @@ func (s *Store) record(space string, scan func(...any) error) (syncapi.Record, e
 	return r, e
 }
 
+// Counts is how many live records of each kind space holds, without unsealing any.
+func (s *Store) Counts(space string) (map[string]int, error) {
+	rows, e := s.db.Query("SELECT kind,count(*) FROM records WHERE space=? AND deleted=0 GROUP BY kind", space)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var k string
+		var n int
+		if e = rows.Scan(&k, &n); e != nil {
+			return nil, e
+		}
+		out[k] = n
+	}
+	return out, rows.Err()
+}
+
 const recordCols = "kind,id,revision,updated_at,updated_by,updated_by_name,body"
 
 // Records returns the live (not deleted) records of space.
@@ -887,9 +961,20 @@ func (s *Store) TerminalEnded(e TerminalEntry, result string) error {
 	return s.putTerminal(e)
 }
 
+func (s *Store) TerminalCount(f LogFilter) (int, error) {
+	return s.countLog("terminal_log", "started_at", f)
+}
+func (s *Store) TerminalNames() ([]string, error) { return s.logNames("terminal_log") }
+
 // TerminalLog returns the latest entries, newest first.
 func (s *Store) TerminalLog(limit int) ([]TerminalEntry, error) {
-	rows, e := s.db.Query("SELECT id,account,account_name,started_at,ended_at,body FROM terminal_log ORDER BY started_at DESC LIMIT ?", limit)
+	return s.TerminalPage(LogFilter{}, 0, limit)
+}
+
+// TerminalPage is AuditPage for the terminal log.
+func (s *Store) TerminalPage(f LogFilter, offset, limit int) ([]TerminalEntry, error) {
+	q, args := f.where("started_at")
+	rows, e := s.db.Query("SELECT id,account,account_name,started_at,ended_at,body FROM terminal_log"+q+" ORDER BY started_at DESC, rowid DESC LIMIT ? OFFSET ?", append(args, limit, offset)...)
 	if e != nil {
 		return nil, e
 	}

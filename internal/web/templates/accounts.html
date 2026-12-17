@@ -1,37 +1,59 @@
-{{define "accounts"}}{{template "top" .}}
-<div class="head"><div><h1>账号</h1><p class="sub">管理员可读写所有共享空间；员工只能查看和连接被允许看见的空间。每个账号另有自己的私人空间。删除账号会一并删除它的私人空间，让它的设备退出登录；它在共享空间里改过的东西保留。</p></div></div>
-<section class="card">
-  <table class="plain">
-    <thead><tr><th>账号</th><th>角色</th><th>重设密码</th><th>删除</th></tr></thead>
-    <tbody>{{range .Data}}<tr>
-      <td>{{.Name}}{{if eq .Name $.Account.Name}} <span class="tag">你</span>{{end}}</td>
-      <td>{{if eq .Name $.Account.Name}}{{roleName .Role}}{{else}}
-        <form method="post" action="/admin/accounts/{{.Name}}/role" class="inline">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <select name="role" aria-label="角色"><option value="admin"{{if eq .Role "admin"}} selected{{end}}>管理员</option><option value="member"{{if eq .Role "member"}} selected{{end}}>员工</option></select>
-          <button>保存</button>
-        </form>{{end}}</td>
-      <td><form method="post" action="/admin/accounts/{{.Name}}/password" class="inline" data-confirm="重设 {{.Name}} 的密码？它的所有设备都会退出登录。">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <input name="password" type="password" autocomplete="new-password" minlength="10" required placeholder="新密码" aria-label="新密码">
-          <button>重设</button>
-        </form></td>
-      <td>{{if ne .Name $.Account.Name}}<form method="post" action="/admin/accounts/{{.Name}}/delete" class="inline">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <input name="confirm" required placeholder="输入 {{.Name}} 确认" aria-label="输入账号名确认删除" autocomplete="off" class="confirm">
-          <button class="danger">删除</button>
-        </form>{{end}}</td>
+{{define "accounts"}}{{template "top" .}}{{with .Data}}{{$l := .List}}{{$f := .Form}}{{$open := ""}}{{if .Open}}{{$open = .Open.ID}}{{end}}
+<header>
+  <h1>账号</h1>
+  {{template "search" (dict "List" .List "Hint" "搜索账号")}}
+  <a class="button primary" href="{{$l.With "new" "1"}}">新建账号</a>
+</header>
+<div class="split">
+<div class="list">
+  {{if .Rows}}<div class="scroll"><table class="rows">
+    <thead><tr><th>账号</th><th>角色</th><th class="extra">能看见的空间</th><th class="extra">设备</th><th>最近同步</th></tr></thead>
+    <tbody>{{range .Rows}}<tr{{if eq .ID $open}} class="on"{{end}}>
+      <td><a class="name cut" href="{{$l.With "open" .Name}}" title="{{.Name}}">{{.Name}}</a>{{if .Self}} <mark class="plain">你</mark>{{end}}</td>
+      <td>{{roleName .Role}}</td>
+      <td class="extra"><span class="cut long" title="{{.Sees}}">{{.Sees}}</span></td>
+      <td class="extra">{{.Devices}} 台</td>
+      <td class="muted">{{if not .Devices}}没有设备{{else if .LastSync}}{{since .LastSync}}{{else}}还没同步{{end}}</td>
     </tr>{{end}}</tbody>
-  </table>
-</section>
-<section class="card">
-  <h2>新建账号</h2>
-  <form method="post" action="/admin/accounts" class="inline wrap">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <input name="name" required maxlength="200" placeholder="账号名" aria-label="账号名" autocomplete="off">
-    <input name="password" type="password" required minlength="10" placeholder="初始密码（至少 10 位）" aria-label="初始密码" autocomplete="new-password">
-    <select name="role" aria-label="角色"><option value="member">员工</option><option value="admin">管理员</option></select>
-    <button class="primary">新建</button>
+  </table></div>{{else}}<div class="scroll empty"><p>没有匹配「{{$l.Keep.Get "q"}}」的账号。</p></div>{{end}}
+  {{template "pager" .List}}
+</div>
+{{if .New}}<section class="drawer" aria-label="新建账号">
+  <div class="drawer-head"><h2>新建账号</h2><a class="button quiet" href="{{$l.URL}}" aria-label="关闭">{{icon "x"}}</a></div>
+  <form method="post" action="/admin/accounts" class="fields" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+    <label>账号名<input name="name" value="{{$f.Name}}" required maxlength="200" autocomplete="off" autofocus></label>
+    <label>初始密码<input name="password" type="password" required minlength="10" placeholder="至少 10 位" autocomplete="new-password"></label>
+    <label>角色<select name="role"><option value="member">员工</option><option value="admin"{{if eq $f.Role "admin"}} selected{{end}}>管理员</option></select>
+      <span class="hint">员工只能查看和连接允许看见的空间；管理员可以读写所有共享空间。每个账号另有自己的私人空间。</span></label>
+    <div><button class="primary">新建</button></div>
   </form>
 </section>
-{{template "bottom" .}}{{end}}
+{{else if .Open}}{{with .Open}}<section class="drawer" aria-label="账号 {{.Name}}">
+  <div class="drawer-head"><h2 class="cut">{{.Name}}</h2><a class="button quiet" href="{{$l.URL}}" aria-label="关闭">{{icon "x"}}</a></div>
+  {{$role := .Role}}{{if eq $f.Which "role"}}{{$role = $f.Role}}{{end}}
+  <h3>角色</h3>
+  {{if .Self}}<p>{{roleName .Role}}。不能改自己的角色，请让另一位管理员来改。</p>{{else}}
+  <form method="post" action="/admin/accounts/{{.Name}}/role" class="pair">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+    <select name="role" aria-label="角色"><option value="admin"{{if eq $role "admin"}} selected{{end}}>管理员</option><option value="member"{{if eq $role "member"}} selected{{end}}>员工</option></select><button>保存</button>
+  </form>
+  <p>{{if eq .Role "admin"}}管理员可以读写所有共享空间，管理账号和空间。{{else}}员工只能查看和连接允许看见的空间。{{end}}</p>{{end}}
+  <h3>能看见的空间</h3>
+  <p>{{.Sees}}{{if ne .Role "admin"}}。在<a class="link" href="/admin/spaces">共享空间</a>里勾选。{{end}}</p>
+  <h3>重设密码</h3>
+  <form method="post" action="/admin/accounts/{{.Name}}/password" class="pair" data-confirm="重设 {{.Name}} 的密码？它的所有设备都会退出登录。">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+    <input name="password" type="password" autocomplete="new-password" minlength="10" required placeholder="新密码，至少 10 位" aria-label="新密码"><button>重设</button>
+  </form>
+  <p>重设后，{{if .Devices}}它的 {{.Devices}} 台设备和浏览器都要重新登录。{{else}}它的浏览器要重新登录。{{end}}</p>
+  {{if not .Self}}<h3>删除账号</h3>
+  <p>私人空间和设备会一并清除，共享空间里改过的内容保留。</p>
+  <details class="reveal"{{if eq $f.Which "delete"}} open{{end}}><summary class="button danger">删除账号…</summary>
+    <form method="post" action="/admin/accounts/{{.Name}}/delete" class="fields">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+      <label>输入 {{.Name}} 确认<span class="pair"><input name="confirm" value="{{$f.Confirm}}" required autocomplete="off" spellcheck="false"><button class="danger">删除</button></span></label>
+    </form></details>{{end}}
+</section>{{end}}{{end}}
+</div>
+{{end}}{{template "bottom" .}}{{end}}

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"nextshell.dev/panel/internal/store"
@@ -14,14 +13,16 @@ import (
 )
 
 // Setting the login of many hosts at once, as NextShell's batch dialog does (v1's 批量绑定认证): after a
-// FinalShell import most hosts want the same credential or key. The page lists hosts by folder or by
-// what they lack, all ticked; what is applied goes in one push, each host on its own revision, so one
-// changed meanwhile is reported, not overwritten.
+// FinalShell import most hosts want the same credential or key. The page lists the hosts ticked on the
+// host page, or hosts by folder or by what they lack, all ticked; what is applied goes in one push, each
+// host on its own revision, so one changed meanwhile is reported, not overwritten.
+
+// batchRows is how many hosts the page lists. Those past it are not dropped: the form carries them too,
+// under one tick of their own.
+const batchRows = 200
 
 type batchHost struct {
-	host
-	Folder  string
-	Login   string
+	pickedHost
 	Checked bool
 }
 
@@ -30,20 +31,27 @@ type batchData struct {
 	Folder      string
 	Need, Query string
 	Folders     []*folder
+	Picked      bool // the hosts ticked on the host page, not a filter's
 	Hosts       []batchHost
+	Rest        []host // past batchRows
+	RestOff     bool
+	Total       int
+	Gone        int // ticked, but deleted since
 	Keys, Creds []option
 	Proxies     []option
 	Form        url.Values
+	Back, State string
 }
 
-func (c *contents) login(h host) string {
+// Login is how a host logs in, for lists.
+func (h host) Login() string {
 	if h.CredentialName != "" {
-		return "凭据 " + h.CredentialName
+		return "凭据 · " + h.CredentialName
 	}
 	switch h.Auth {
 	case "key":
 		if h.KeyName != "" {
-			return "密钥 " + h.KeyName
+			return "密钥 · " + h.KeyName
 		}
 		return "密钥（未选）"
 	case "password":
@@ -71,19 +79,14 @@ func (c *contents) inFolder(f string) map[string]bool {
 }
 
 func (s *Server) batchPage(w http.ResponseWriter, r *http.Request, v session) {
-	sp, ok := s.writableSpace(w, r, v)
-	if !ok {
-		return
+	if sp, ok := s.writableSpace(w, r, v); ok {
+		s.showBatch(w, r, v, sp, http.StatusOK, "", nil)
 	}
-	s.showBatch(w, r, v, sp.ID, http.StatusOK, "", nil)
 }
 
-func (s *Server) showBatch(w http.ResponseWriter, r *http.Request, v session, space string, status int, msg string, form url.Values) {
-	sp, _, e := s.Store.Space(space)
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
+// showBatch renders the page for the filter in the URL or, with form, for what a form held: the hosts
+// picked on the host page ("pick"), or a failed form's filter and ticks.
+func (s *Server) showBatch(w http.ResponseWriter, r *http.Request, v session, sp store.Space, status int, msg string, form url.Values) {
 	c, e := s.contents(sp.ID)
 	if e != nil {
 		s.internal(w, e)
@@ -93,27 +96,37 @@ func (s *Server) showBatch(w http.ResponseWriter, r *http.Request, v session, sp
 	if form != nil {
 		q = form
 	}
-	d := batchData{Space: navSpace{ID: sp.ID, Name: spaceName(sp)}, Folder: q.Get("folder"), Need: q.Get("need"), Query: strings.TrimSpace(q.Get("q")),
-		Folders: c.sortedFolders(), Keys: c.keys, Creds: c.creds, Proxies: c.proxies, Form: form}
-	var in map[string]bool
-	if d.Folder != "" {
-		in = c.inFolder(d.Folder)
+	d := batchData{Space: navOf(v, sp), Need: q.Get("need"), Query: strings.TrimSpace(q.Get("q")), Folders: c.sortedFolders(),
+		Keys: c.keys, Creds: c.creds, Proxies: c.proxies, Form: form, State: listBack(r, sp.ID), RestOff: form != nil && form.Has("rest") && form.Get("with_rest") == ""}
+	if form != nil {
+		d.State = form.Get("back")
 	}
-	picked := map[string]bool{}
+	d.Back = backTo("/s/"+sp.ID, d.State)
+	var found []pickedHost
+	if d.Picked = len(q["pick"]) > 0; d.Picked {
+		found, d.Gone = c.picked(q["pick"])
+	} else {
+		folder, in := c.folderFilter(q.Get("folder"))
+		d.Folder = folder
+		for _, h := range c.hosts {
+			if in(h) && (d.Need == "" || h.Lacks != "") && match(h, d.Query) {
+				found = append(found, pickedHost{h, c.folderLabel(h)})
+			}
+		}
+	}
+	d.Total = len(found)
+	ticked := map[string]bool{}
 	for _, id := range q["host"] {
-		picked[id] = true
+		ticked[id] = true
 	}
-	for _, h := range c.hosts {
-		if in != nil && !in[h.FolderID] || d.Need != "" && h.Lacks == "" || !match(h, d.Query) {
-			continue
+	for i, h := range found {
+		if i < batchRows {
+			d.Hosts = append(d.Hosts, batchHost{h, form == nil || ticked[h.ID]})
+		} else {
+			d.Rest = append(d.Rest, h.host)
 		}
-		b := batchHost{host: h, Login: c.login(h), Checked: form == nil || picked[h.ID]}
-		if f := c.folders[h.FolderID]; f != nil {
-			b.Folder = f.Path
-		}
-		d.Hosts = append(d.Hosts, b)
 	}
-	s.render(w, r, status, "batch", v, page{Title: "批量设置登录 · " + d.Space.Name, Error: msg, Data: d})
+	s.render(w, r, status, "batch", v, page{Title: "批量设置登录 · " + d.Space.Name, Section: "hosts", Error: msg, Data: d})
 }
 
 func (s *Server) applyBatch(w http.ResponseWriter, r *http.Request, v session) {
@@ -122,7 +135,7 @@ func (s *Server) applyBatch(w http.ResponseWriter, r *http.Request, v session) {
 		return
 	}
 	f := r.PostForm
-	bad := func(msg string) { s.showBatch(w, r, v, sp.ID, http.StatusBadRequest, msg, f) }
+	bad := func(msg string) { s.showBatch(w, r, v, sp, http.StatusBadRequest, msg, f) }
 	mode, proxy := f.Get("mode"), f.Get("proxy")
 	user := strings.TrimSpace(f.Get("user"))
 	if strings.ContainsAny(user, " \t@") || len(user) > 200 {
@@ -173,7 +186,7 @@ func (s *Server) applyBatch(w http.ResponseWriter, r *http.Request, v session) {
 			}
 		}
 		credID = uuid.NewString()
-		data := map[string]any{"id": credID, "name": name, "user": cuser, "auth": auth, "createdAt": time.Now().UTC().Format("2006-01-02T15:04:05.000Z")}
+		data := map[string]any{"id": credID, "name": name, "user": cuser, "auth": auth, "createdAt": now()}
 		var secret *string
 		if auth == "key" {
 			data["keyId"] = f.Get("cred_key")
@@ -201,13 +214,18 @@ func (s *Server) applyBatch(w http.ResponseWriter, r *http.Request, v session) {
 		bad("这个代理已经不在了")
 		return
 	}
-	var names []string
-	for _, id := range f["host"] {
+	revs, count, gone := revisions(f), 0, 0
+	for _, id := range chosen(f) {
 		data, ok := c.raw["connection:"+id]
 		if !ok {
+			gone++
 			continue
 		}
 		rec := c.recs["connection:"+id]
+		base, ok := revs[id] // as the page showed it
+		if !ok {
+			base = rec.Revision
+		}
 		next := map[string]json.RawMessage{}
 		for k, val := range data {
 			next[k] = val
@@ -252,10 +270,14 @@ func (s *Server) applyBatch(w http.ResponseWriter, r *http.Request, v session) {
 			set("proxyId", proxy)
 		}
 		raw, _ := json.Marshal(next)
-		changes = append(changes, syncapi.Change{Kind: "connection", ID: id, BaseRevision: rec.Revision, Data: raw, Secret: secret})
-		names = append(names, str(data, "name"))
+		changes = append(changes, syncapi.Change{Kind: "connection", ID: id, BaseRevision: base, Data: raw, Secret: secret})
+		count++
 	}
-	if len(names) == 0 {
+	if count == 0 {
+		if gone > 0 {
+			s.refuse(w, r, back(r, "/s/"+sp.ID), "这些主机都已经不在了")
+			return
+		}
 		bad("请至少勾选一台主机")
 		return
 	}
@@ -264,30 +286,27 @@ func (s *Server) applyBatch(w http.ResponseWriter, r *http.Request, v session) {
 		s.internal(w, e)
 		return
 	}
-	done, conflicts, failed := 0, 0, 0
-	for _, x := range res {
-		if x.Kind != "connection" {
-			if x.Status != syncapi.StatusOK {
-				bad("新凭据没有建成，什么都没改：请重试")
-				return
-			}
-			continue
+	if res[0].Kind != "connection" && res[0].Status != syncapi.StatusOK {
+		bad("新凭据没有建成，什么都没改：请重试")
+		return
+	}
+	t := tallyOf(res)
+	msg := fmt.Sprintf("已为 %d 台主机设置登录方式", len(t.done)) + t.trouble(c)
+	if gone > 0 {
+		msg += fmt.Sprintf("；%d 台已经被别人删除", gone)
+	}
+	s.done(w, r, back(r, "/s/"+sp.ID), msg)
+}
+
+// chosen are the hosts a batch form applies to: the ticked ones, and those it did not list when their
+// one tick is on.
+func chosen(f url.Values) []string {
+	ids := append([]string{}, f["host"]...)
+	if f.Get("with_rest") != "" {
+		for _, v := range f["rest"] {
+			id, _, _ := strings.Cut(v, ":")
+			ids = append(ids, id)
 		}
-		switch x.Status {
-		case syncapi.StatusOK:
-			done++
-		case syncapi.StatusConflict:
-			conflicts++
-		default:
-			failed++
-		}
 	}
-	msg := fmt.Sprintf("已为 %d 台主机设置登录方式", done)
-	if conflicts > 0 {
-		msg += fmt.Sprintf("；%d 台在这期间被别人改过，没有动它们，请再设置一次", conflicts)
-	}
-	if failed > 0 {
-		msg += fmt.Sprintf("；%d 台被拒绝", failed)
-	}
-	s.done(w, r, "/s/"+sp.ID, msg)
+	return ids
 }

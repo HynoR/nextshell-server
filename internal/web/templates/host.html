@@ -1,29 +1,33 @@
-{{define "host"}}{{template "top" .}}{{with .Data}}
-<p class="crumb"><a href="/s/{{.Space.ID}}">{{.Space.Name}}</a> /</p>
-<div class="head">
-  <div>
-    <h1>{{if .New}}新建主机{{else}}{{.Host.Name}}{{end}}</h1>
-    {{if not .New}}<p class="sub">{{since .Host.UpdatedAt}}由 {{.Host.UpdatedBy}} 修改 · 版本 {{.Host.Revision}}</p>{{end}}
-  </div>
-</div>
-{{if not .New}}
-<div class="connect">
-  <code class="mono" id="ssh">{{.SSH}}</code>
-  <button class="copy" type="button" data-copy="{{.SSH}}">复制命令</button>
-  {{if .Terminal}}<a class="button primary" href="/s/{{.Space.ID}}/hosts/{{.Host.ID}}/terminal" target="_blank" rel="noopener">打开网页终端</a>{{end}}
-  <span class="muted">{{if .Terminal}}也可以{{else}}{{.Why}} 可以{{end}}在 NextShell 里直接打开：同步后它就在「{{.Space.Name}}」下。</span>
-</div>
-{{end}}
-{{if and (not .New) .Host.Lacks}}<p class="error" role="status">{{if eq .Host.Lacks "key"}}这台主机要用密钥登录，但还没有选密钥（从 FinalShell 导入的主机常这样）。{{else}}这台主机没有存密码：NextShell 连接时会问，网页终端连不上。{{end}}{{if .Writable}}在下面设置，或<a href="/s/{{.Space.ID}}/batch?need=1">一次设置所有这样的主机</a>。{{end}}</p>{{end}}
+{{define "host"}}{{template "top" .}}{{with .Data}}{{$sp := .Space.ID}}
+<header><a class="button quiet" href="{{.Back}}" aria-label="回到主机">{{icon "left"}}</a>
+  <h1 class="cut">{{if .New}}新建主机{{else}}{{.Host.Name}}{{end}}</h1>
+  {{if not .New}}<span class="muted extra">{{since .Host.UpdatedAt}} · {{.Host.UpdatedBy}} · 版本 {{.Host.Revision}}</span>{{end}}
+  <span class="grow"></span>
+  {{if .Terminal}}{{if not .New}}<a class="button" href="/s/{{$sp}}/hosts/{{.Host.ID}}/terminal" target="_blank" rel="noopener">打开终端</a>{{end}}{{end}}
+</header>
+{{if not .New}}<div class="bar ssh"><code>{{.SSH}}</code><button class="copy" type="button" data-copy="{{.SSH}}">复制命令</button>
+  <span class="hint extra">{{if not .Terminal}}{{.Why}} {{end}}NextShell 同步后，它在「{{.Space.Name}}」里。</span></div>{{end}}
+{{if and (not .New) .Host.Lacks}}<div class="bar tip">{{icon "warn"}}<span>{{if eq .Host.Lacks "key"}}这台主机要用密钥登录，但还没有选密钥（从 FinalShell 导入的主机常这样）。{{else}}这台主机没有存密码：NextShell 连接时会问，网页终端连不上。{{end}}</span>{{if .Writable}}<a class="link" href="/s/{{$sp}}?need=1">看所有这样的主机</a>{{end}}</div>{{end}}
 {{if .Writable}}
-<form method="post" action="/s/{{.Space.ID}}/hosts" class="card form" id="host-form">
+<div class="body">
+<form method="post" action="/s/{{$sp}}/hosts" class="sections" id="host-form" autocomplete="off">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <input type="hidden" name="id" value="{{.Host.ID}}">
   <input type="hidden" name="revision" value="{{.Host.Revision}}">
-  <div class="grid">
-    <label class="wide">名称<input name="name" value="{{.Host.Name}}" required maxlength="200" autofocus></label>
-    <label class="wide">地址<input name="host" value="{{.Host.Host}}" required class="mono" placeholder="example.com 或 10.0.0.5" autocomplete="off" spellcheck="false"></label>
-    <label>端口<input name="port" value="{{.Host.Port}}" required inputmode="numeric" class="mono"></label>
+  <input type="hidden" name="back" value="{{.State}}">
+  <fieldset><legend>基本</legend><div class="grid">
+    <label>名称<input name="name" value="{{.Host.Name}}" required maxlength="200"{{if .New}} autofocus{{end}}></label>
+    <label>目录
+      <select name="folder"><option value="">未归类</option>{{$f := .Host.FolderID}}{{range .Folders}}<option value="{{.ID}}"{{if eq .ID $f}} selected{{end}}>{{.Path}}</option>{{end}}</select>
+    </label>
+    <label>地址<input name="host" value="{{.Host.Host}}" required class="mono" placeholder="example.com 或 10.0.0.5" autocomplete="off" spellcheck="false"></label>
+    <label>端口<input name="port" value="{{.Host.Port}}" required inputmode="numeric" class="mono narrow"></label>
+  </div></fieldset>
+  <fieldset><legend>登录</legend><div class="grid">
+    <label>凭据
+      <select name="credential"><option value="">不用凭据</option>{{$c := .Host.CredentialID}}{{range .Creds}}<option value="{{.ID}}"{{if eq .ID $c}} selected{{end}}>{{.Name}}</option>{{end}}</select>
+      <span class="hint">选了凭据，用户和认证就以凭据为准。<a class="link" href="/s/{{$sp}}/credentials">管理凭据</a></span>
+    </label>
     <label>用户<input name="user" value="{{.Host.User}}" class="mono" autocomplete="off" spellcheck="false"></label>
     <label>认证方式
       <select name="auth" data-auth>
@@ -33,53 +37,48 @@
         <option value="keyboard"{{if eq .Host.Auth "keyboard"}} selected{{end}}>键盘交互</option>
       </select>
     </label>
-    <label>目录
-      <select name="folder"><option value="">未归类</option>{{$f := .Host.FolderID}}{{range .Folders}}<option value="{{.ID}}"{{if eq .ID $f}} selected{{end}}>{{.Path}}</option>{{end}}</select>
-    </label>
-    <label data-for="password keyboard">密码
-      <input name="password" type="password" autocomplete="new-password" placeholder="{{if .Host.HasSecret}}已设置，留空则不变{{else}}未设置{{end}}">
-      {{if .Host.HasSecret}}<span class="check"><input type="checkbox" name="clear_password" value="1"> 清除已存的密码</span>{{end}}
-      <span class="hint">保存后不再显示，管理员也看不到原文；NextShell 连接时使用。</span>
-    </label>
+    <div class="field" data-for="password keyboard"><label>密码
+      <input name="password" type="password" autocomplete="new-password" placeholder="{{if .Host.HasSecret}}已设置，留空则不变{{else}}未设置{{end}}"></label>
+      {{if .Host.HasSecret}}<label class="check"><input type="checkbox" name="clear_password" value="1"> 清除已存的密码</label>{{end}}
+      <span class="hint">保存后不再显示，管理员也看不到原文。</span>
+    </div>
     <label data-for="key">密钥
       <select name="key"><option value="">—</option>{{$k := .Host.KeyID}}{{range .Keys}}<option value="{{.ID}}"{{if eq .ID $k}} selected{{end}}>{{.Name}}</option>{{end}}</select>
-      <span class="hint">{{if not .Keys}}这个空间里还没有密钥。{{end}}在<a href="/s/{{.Space.ID}}/keys">密钥和凭据</a>里添加或生成。</span>
+      <span class="hint">{{if not .Keys}}这个空间里还没有密钥。{{end}}<a class="link" href="/s/{{$sp}}/keys">管理密钥</a></span>
     </label>
-    <label>凭据
-      <select name="credential"><option value="">不用凭据</option>{{$c := .Host.CredentialID}}{{range .Creds}}<option value="{{.ID}}"{{if eq .ID $c}} selected{{end}}>{{.Name}}</option>{{end}}</select>
-      <span class="hint">选了凭据，用户和认证就以凭据为准。<a href="/s/{{.Space.ID}}/keys#cred-form">管理凭据</a></span>
-    </label>
+  </div></fieldset>
+  <fieldset><legend>网络</legend><div class="grid">
     <label>代理
       <select name="proxy"><option value="">直连</option>{{$p := .Host.ProxyID}}{{range .Proxies}}<option value="{{.ID}}"{{if eq .ID $p}} selected{{end}}>{{.Name}}</option>{{end}}</select>
-      <span class="hint"><a href="/s/{{.Space.ID}}/keys#proxies">管理代理</a></span>
+      <span class="hint"><a class="link" href="/s/{{$sp}}/proxies">管理代理</a></span>
     </label>
-    <label class="wide">主机指纹
-      <input value="{{or .Host.Fingerprint "未记录"}}" readonly class="mono" aria-readonly="true">
-      {{if .Host.Fingerprint}}<span class="check"><input type="checkbox" name="clear_fingerprint" value="1"> 清除（主机重装或换了密钥时）</span>{{else}}<span class="hint">第一次从网页终端连接时确认并记录。</span>{{end}}
-    </label>
-    <label class="full">备注<textarea name="notes" rows="3" maxlength="4000">
+    <div class="field"><span>主机指纹</span>
+      <code class="box">{{or .Host.Fingerprint "未记录"}}</code>
+      {{if .Host.Fingerprint}}<label class="check"><input type="checkbox" name="clear_fingerprint" value="1"> 清除（主机重装或换了密钥时）</label>{{else}}<span class="hint">第一次从网页终端连接时确认并记录。</span>{{end}}
+    </div>
+  </div></fieldset>
+  <fieldset><legend>其他</legend>
+    <label>备注<textarea name="notes" rows="4" maxlength="4000">
 {{.Host.Notes}}</textarea></label>
-  </div>
-  <div class="row">
-    <button class="primary">保存</button>
-    <a href="/s/{{.Space.ID}}" class="button">取消</a>
-  </div>
+  </fieldset>
 </form>
-{{if not .New}}
-<form method="post" action="/s/{{.Space.ID}}/hosts/{{.Host.ID}}/delete" class="danger-zone" data-confirm="删除「{{.Host.Name}}」？所有人的 NextShell 里它都会消失。">
-  <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="revision" value="{{.Host.Revision}}">
-  <button class="danger">删除这台主机</button>
-</form>
-{{end}}
+</div>
+<footer class="pager">
+  <button class="primary" form="host-form">保存</button><a href="{{.Back}}" class="button">取消</a><span class="grow"></span>
+  {{if not .New}}<form method="post" action="/s/{{$sp}}/hosts/{{.Host.ID}}/delete" data-confirm="删除「{{.Host.Name}}」？所有人的 NextShell 里它都会消失。">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="revision" value="{{.Host.Revision}}"><input type="hidden" name="back" value="{{.State}}">
+    <button class="danger">删除主机</button>
+  </form>{{end}}
+</footer>
 {{else}}
-<dl class="card facts">
+<div class="body"><dl class="facts">
   <dt>地址</dt><dd class="mono">{{.Host.Host}}</dd>
   <dt>端口</dt><dd class="mono">{{.Host.Port}}</dd>
   <dt>用户</dt><dd class="mono">{{or .Host.User "—"}}</dd>
-  <dt>认证</dt><dd>{{authName .Host.Auth}}{{if .Host.CredentialName}} · 凭据 {{.Host.CredentialName}}{{else if .Host.KeyName}} · 密钥 {{.Host.KeyName}}{{end}}{{if .Host.HasSecret}} · 已存密码{{end}}</dd>
+  <dt>登录方式</dt><dd>{{if .Host.CredentialName}}凭据 · {{.Host.CredentialName}}{{else}}{{authName .Host.Auth}}{{if .Host.KeyName}} · {{.Host.KeyName}}{{end}}{{if .Host.HasSecret}} · 已存密码{{end}}{{end}}</dd>
   {{if .Host.ProxyName}}<dt>代理</dt><dd>{{.Host.ProxyName}}</dd>{{end}}
   <dt>主机指纹</dt><dd class="mono">{{or .Host.Fingerprint "未记录"}}</dd>
   {{if .Host.Notes}}<dt>备注</dt><dd class="pre">{{.Host.Notes}}</dd>{{end}}
-</dl>
+</dl></div>
 {{end}}
 {{end}}{{template "bottom" .}}{{end}}

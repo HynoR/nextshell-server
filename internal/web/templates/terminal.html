@@ -13,19 +13,19 @@
 </head>
 <body class="term-page">{{with .Data}}
 <header class="term-bar">
-  <a class="brand" href="/s/{{.Space.ID}}" title="回到「{{.Space.Name}}」"><img src="/static/icon.svg" alt="" width="20" height="20"></a>
+  <a class="brand" href="/s/{{.Space.ID}}" title="回到「{{.Space.Name}}」" aria-label="回到「{{.Space.Name}}」"><b class="logo" aria-hidden="true">›_</b></a>
   <div class="term-title"><b>{{.Host.Name}}</b> <span class="mono muted">{{.Host.SSH}}</span></div>
   <span class="term-state" id="state" data-s="connecting">连接中…</span>
   <button type="button" id="reconnect" hidden>重新连接</button>
   <button type="button" id="disconnect" class="danger">断开</button>
 </header>
 <div class="hostkey" id="hostkey" hidden>
-  <div class="card">
+  <div class="dialog">
     <h2 id="hk-title">确认主机指纹</h2>
     <p id="hk-text">{{if .Writable}}第一次连接这台主机。请和服务器管理员给出的指纹核对，确认无误后再记录：{{else}}这台主机的指纹还没有人确认过，确认之前不能从网页连接。它现在出示的指纹：{{end}}</p>
-    <code class="mono fp" id="hk-fp"></code>
+    <code class="box" id="hk-fp"></code>
     {{if .Writable}}
-    <form method="post" action="/s/{{.Space.ID}}/hosts/{{.Host.ID}}/trust" id="hk-form" class="row">
+    <form method="post" action="/s/{{.Space.ID}}/hosts/{{.Host.ID}}/trust" id="hk-form" class="pair">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="fingerprint" id="hk-input">
       <button class="primary">指纹无误，记录并连接</button>
@@ -37,6 +37,7 @@
 </div>
 <div id="term" data-ws="/s/{{.Space.ID}}/hosts/{{.Host.ID}}/terminal/ws" data-csrf="{{$.CSRF}}"></div>
 {{end}}
+{{if .Error}}<p class="toast bad" role="alert">{{.Error}}</p>{{end}}
 {{if .Notice}}<p class="toast" role="status">{{.Notice}}</p>{{end}}
 </body>
 </html>

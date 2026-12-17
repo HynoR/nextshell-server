@@ -62,7 +62,13 @@ func New(st *store.Store) *Server {
 	m.HandleFunc("GET /s/{space}/hosts/new", s.auth(s.hostPage))
 	m.HandleFunc("GET /s/{space}/hosts/{id}", s.auth(s.hostPage))
 	m.HandleFunc("POST /s/{space}/hosts", s.auth(s.saveHost))
+	m.HandleFunc("GET /s/{space}/hosts", s.auth(s.toHosts))
 	m.HandleFunc("POST /s/{space}/hosts/{id}/delete", s.auth(s.deleteHost))
+	m.HandleFunc("POST /s/{space}/pick", s.auth(s.pick))
+	m.HandleFunc("GET /s/{space}/pick", s.auth(s.toHosts))
+	m.HandleFunc("POST /s/{space}/hosts/move", s.auth(s.moveHosts))
+	m.HandleFunc("POST /s/{space}/hosts/delete", s.auth(s.deleteHosts))
+	m.HandleFunc("GET /s/{space}/folders", s.auth(s.toHosts))
 	m.HandleFunc("POST /s/{space}/folders", s.auth(s.saveFolder))
 	m.HandleFunc("POST /s/{space}/folders/{id}/delete", s.auth(s.deleteFolder))
 	m.HandleFunc("GET /s/{space}/commands", s.auth(s.commandsPage))
@@ -78,7 +84,9 @@ func New(st *store.Store) *Server {
 	m.HandleFunc("POST /s/{space}/keys", s.auth(s.addKey))
 	m.HandleFunc("POST /s/{space}/keys/{id}", s.auth(s.renameKey))
 	m.HandleFunc("POST /s/{space}/keys/{id}/delete", s.auth(s.deleteKeyOrCredential("key")))
+	m.HandleFunc("GET /s/{space}/credentials", s.auth(s.credentialsPage))
 	m.HandleFunc("POST /s/{space}/credentials", s.auth(s.saveCredential))
+	m.HandleFunc("GET /s/{space}/proxies", s.auth(s.proxiesPage))
 	m.HandleFunc("POST /s/{space}/proxies", s.auth(s.saveProxy))
 	m.HandleFunc("POST /s/{space}/proxies/{id}/delete", s.auth(s.deleteKeyOrCredential("proxy")))
 	m.HandleFunc("POST /s/{space}/credentials/{id}/delete", s.auth(s.deleteKeyOrCredential("credential")))
@@ -87,6 +95,7 @@ func New(st *store.Store) *Server {
 	m.HandleFunc("POST /s/{space}/hosts/{id}/trust", s.auth(s.trustHost))
 	m.HandleFunc("GET /admin/terminal", s.admin(s.terminalLogPage))
 	m.HandleFunc("GET /me", s.auth(s.mePage))
+	m.HandleFunc("GET /me/password", s.auth(s.mePage))
 	m.HandleFunc("POST /me/password", s.auth(s.myPassword))
 	m.HandleFunc("POST /me/devices/{id}/revoke", s.auth(s.revokeDevice))
 	m.HandleFunc("GET /admin/accounts", s.admin(s.accountsPage))
@@ -315,21 +324,16 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 func (s *Server) logout(w http.ResponseWriter, r *http.Request, v session) {
 	s.Store.DeleteSession(v.token)
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", HttpOnly: true, Secure: secure(r), SameSite: http.SameSiteStrictMode, MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: placeCookie, Value: "", Path: "/", HttpOnly: true, Secure: secure(r), SameSite: http.SameSiteStrictMode, MaxAge: -1})
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
 // Rendering.
 
-type navSpace struct {
-	ID, Name         string
-	Personal, Locked bool
-	Current          bool
-}
-
 type page struct {
 	Title, Error, Notice, Message, Next string
-	Section                             string // highlights the header link
-	Spaces                              []navSpace
+	Section                             string // highlights the sidebar link
+	Nav                                 nav
 	Form                                map[string]string
 	Data                                any
 }
@@ -340,11 +344,19 @@ type view struct {
 }
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, v session, p page) {
-	if q := r.URL.Query(); p.Notice == "" && hmac.Equal([]byte(q.Get("sig")), []byte(s.sign(q.Get("ok")))) {
+	q := r.URL.Query()
+	if p.Notice == "" && s.signed(q, "ok") {
 		p.Notice = q.Get("ok")
 	}
-	if v.Account.ID != "" && p.Spaces == nil {
-		p.Spaces, _ = s.navSpaces(v, r.PathValue("space"))
+	if p.Error == "" && s.signed(q, "err") {
+		p.Error = q.Get("err")
+	}
+	if v.Account.ID != "" {
+		var e error
+		if p.Nav, e = s.nav(r, v); e != nil {
+			s.internal(w, e)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
@@ -358,31 +370,60 @@ func (s *Server) internal(w http.ResponseWriter, e error) {
 	http.Error(w, "服务器出错了，详情见服务日志", http.StatusInternalServerError)
 }
 
-func (s *Server) sign(notice string) string {
+// sign covers the kind of notice too, so that one cannot be shown as the other.
+func (s *Server) sign(kind, notice string) string {
 	m := hmac.New(sha256.New, s.flashKey)
-	m.Write([]byte(notice))
+	m.Write([]byte(kind + ":" + notice))
 	return hex.EncodeToString(m.Sum(nil))
+}
+
+func (s *Server) signed(q url.Values, kind string) bool {
+	return q.Get(kind) != "" && hmac.Equal([]byte(q.Get("sig")), []byte(s.sign(kind, q.Get(kind))))
 }
 
 // done redirects to to, showing notice there.
 func (s *Server) done(w http.ResponseWriter, r *http.Request, to, notice string) {
-	if notice != "" {
-		to, frag, _ := strings.Cut(to, "#")
-		sep := "?"
-		if strings.Contains(to, "?") {
-			sep = "&"
-		}
-		to += sep + "ok=" + url.QueryEscape(notice) + "&sig=" + s.sign(notice)
-		if frag != "" {
-			to += "#" + frag
-		}
-		http.Redirect(w, r, to, http.StatusSeeOther)
-		return
+	s.redirect(w, r, to, "ok", notice)
+}
+
+// refuse is done for something that did not happen: the notice is shown as an error.
+func (s *Server) refuse(w http.ResponseWriter, r *http.Request, to, why string) {
+	s.redirect(w, r, to, "err", why)
+}
+
+func (s *Server) redirect(w http.ResponseWriter, r *http.Request, to, kind, notice string) {
+	sep := "?"
+	if strings.Contains(to, "?") {
+		sep = "&"
 	}
-	http.Redirect(w, r, to, http.StatusSeeOther)
+	http.Redirect(w, r, to+sep+kind+"="+url.QueryEscape(notice)+"&sig="+s.sign(kind, notice), http.StatusSeeOther)
 }
 
 var funcs = template.FuncMap{
+	"icon": icon,
+	"num":  num,
+	"when": when,
+	"add":  func(a, b int) int { return a + b },
+	"dict": func(kv ...any) map[string]any { // several values for one template
+		m := map[string]any{}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i].(string)] = kv[i+1]
+		}
+		return m
+	},
+	"short": func(s string) string {
+		if r := []rune(s); len(r) > 23 {
+			return string(r[:22]) + "…"
+		}
+		return s
+	},
+	"firstLine": func(s string) string {
+		line, more, cut := strings.Cut(strings.TrimSpace(s), "\n")
+		if cut && more != "" {
+			return line + " …"
+		}
+		return line
+	},
 	"since": func(ts string) string {
 		t, e := time.Parse("2006-01-02T15:04:05.000Z", ts)
 		if e != nil {
@@ -400,6 +441,17 @@ var funcs = template.FuncMap{
 			return strconv.Itoa(int(d.Hours()/24)) + " 天前"
 		}
 		return t.Local().Format("2006-01-02")
+	},
+	"keyType": func(t string) string {
+		switch {
+		case t == "ssh-ed25519":
+			return "Ed25519"
+		case t == "ssh-rsa":
+			return "RSA"
+		case strings.HasPrefix(t, "ecdsa-"):
+			return "ECDSA"
+		}
+		return t
 	},
 	"roleName": func(r string) string {
 		if r == syncapi.RoleAdmin {
@@ -452,30 +504,6 @@ func spaceName(sp store.Space) string {
 	return sp.Name
 }
 
-func (s *Server) navSpaces(v session, current string) ([]navSpace, error) {
-	all, e := s.Store.Spaces()
-	if e != nil {
-		return nil, e
-	}
-	var out []navSpace
-	for _, sp := range all {
-		ok, e := s.visible(v, sp)
-		if e != nil {
-			return nil, e
-		}
-		if ok {
-			out = append(out, navSpace{ID: sp.ID, Name: spaceName(sp), Personal: sp.Owner != "", Locked: !writable(v, sp), Current: sp.ID == current})
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Personal != out[j].Personal {
-			return out[i].Personal
-		}
-		return out[i].Name < out[j].Name
-	})
-	return out, nil
-}
-
 // space loads the space in the path, answering 404 itself when the account may not see it.
 func (s *Server) space(w http.ResponseWriter, r *http.Request, v session) (store.Space, bool) {
 	sp, ok, e := s.Store.Space(r.PathValue("space"))
@@ -490,31 +518,20 @@ func (s *Server) space(w http.ResponseWriter, r *http.Request, v session) (store
 		s.render(w, r, http.StatusNotFound, "error", v, page{Title: "找不到空间", Message: "这个空间不存在，或你看不到它。"})
 		return sp, false
 	}
+	if at, _ := place(r); at != sp.ID && r.Method == http.MethodGet {
+		setPlace(w, r, sp.ID, "")
+	}
 	return sp, true
 }
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request, v session) {
-	nav, e := s.navSpaces(v, "")
+	n, e := s.nav(r, v)
 	if e != nil {
 		s.internal(w, e)
 		return
 	}
-	// Open the first space that has hosts; an empty private space is a poor first screen.
-	for _, n := range nav {
-		rs, e := s.Store.Records(n.ID)
-		if e != nil {
-			s.internal(w, e)
-			return
-		}
-		for _, rec := range rs {
-			if rec.Kind == "connection" {
-				http.Redirect(w, r, "/s/"+n.ID, http.StatusSeeOther)
-				return
-			}
-		}
-	}
-	if len(nav) > 0 {
-		http.Redirect(w, r, "/s/"+nav[0].ID, http.StatusSeeOther)
+	if n.Space.ID != "" {
+		http.Redirect(w, r, "/s/"+n.Space.ID, http.StatusSeeOther)
 		return
 	}
 	s.render(w, r, http.StatusOK, "error", v, page{Title: "没有空间", Message: "你还看不到任何空间。"})
@@ -539,7 +556,6 @@ type folder struct {
 	ID, Name, ParentID string
 	Revision           int64
 	Path               string
-	Hosts              []host
 	Used               bool
 }
 
@@ -608,11 +624,22 @@ func (s *Server) contents(space string) (*contents, error) {
 		}
 		f.Path = folderPath(c.folders, f)
 	}
-	sort.Slice(c.hosts, func(i, j int) bool { return strings.ToLower(c.hosts[i].Name) < strings.ToLower(c.hosts[j].Name) })
+	sort.Slice(c.hosts, func(i, j int) bool {
+		return byName(c.hosts[i].Name, c.hosts[i].ID, c.hosts[j].Name, c.hosts[j].ID)
+	})
 	sort.Slice(c.keys, func(i, j int) bool { return c.keys[i].Name < c.keys[j].Name })
 	sort.Slice(c.creds, func(i, j int) bool { return c.creds[i].Name < c.creds[j].Name })
 	sort.Slice(c.proxies, func(i, j int) bool { return c.proxies[i].Name < c.proxies[j].Name })
 	return c, nil
+}
+
+// byName orders things by name whatever the case; equal names by ID, so that pages of a list never
+// repeat or skip one.
+func byName(a, aID, b, bID string) bool {
+	if x, y := strings.ToLower(a), strings.ToLower(b); x != y {
+		return x < y
+	}
+	return aID < bID
 }
 
 func folderPath(all map[string]*folder, f *folder) string {
@@ -630,84 +657,8 @@ func (c *contents) sortedFolders() []*folder {
 	for _, f := range c.folders {
 		out = append(out, f)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	sort.Slice(out, func(i, j int) bool { return byName(out[i].Path, out[i].ID, out[j].Path, out[j].ID) })
 	return out
-}
-
-type spaceData struct {
-	Space         navSpace
-	Writable      bool
-	Query         string
-	Groups        []*folder // hosts by folder; the first, with no ID, holds hosts outside any folder
-	Folders       []*folder
-	Total, Shown  int
-	IsSharedSpace bool
-	Terminal      bool
-	Lacking       int // hosts that cannot log in without someone typing a password, or with no key
-	LackingKeys   int
-}
-
-func match(h host, q string) bool {
-	if q == "" {
-		return true
-	}
-	q = strings.ToLower(q)
-	for _, f := range []string{h.Name, h.Host, h.User, h.Notes} {
-		if strings.Contains(strings.ToLower(f), q) {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Server) spacePage(w http.ResponseWriter, r *http.Request, v session) {
-	sp, ok := s.space(w, r, v)
-	if !ok {
-		return
-	}
-	c, e := s.contents(sp.ID)
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	d := spaceData{Space: navSpace{ID: sp.ID, Name: spaceName(sp), Personal: sp.Owner != "", Locked: !writable(v, sp)},
-		Writable: writable(v, sp), Query: q, Total: len(c.hosts), IsSharedSpace: sp.Owner == ""}
-	d.Terminal, _ = s.terminalAllowed(v, sp)
-	d.Folders = c.sortedFolders()
-	loose := &folder{}
-	groups := map[string]*folder{}
-	for _, f := range d.Folders {
-		g := *f
-		g.Hosts = nil
-		groups[f.ID] = &g
-	}
-	for _, h := range c.hosts {
-		if h.Lacks != "" {
-			d.Lacking++
-		}
-		if h.Lacks == "key" {
-			d.LackingKeys++
-		}
-		if !match(h, q) {
-			continue
-		}
-		d.Shown++
-		if g := groups[h.FolderID]; g != nil {
-			g.Hosts = append(g.Hosts, h)
-		} else {
-			loose.Hosts = append(loose.Hosts, h)
-		}
-	}
-	if len(loose.Hosts) > 0 {
-		d.Groups = append(d.Groups, loose)
-	}
-	for _, f := range d.Folders {
-		if g := groups[f.ID]; len(g.Hosts) > 0 {
-			d.Groups = append(d.Groups, g)
-		}
-	}
-	s.render(w, r, http.StatusOK, "space", v, page{Title: d.Space.Name, Data: d})
 }
 
 // Hosts.
@@ -724,6 +675,8 @@ type hostData struct {
 	SSH      string
 	Terminal bool
 	Why      string // why there is no web terminal, when there is none
+	Back     string // the host list this page was opened from
+	State    string // its state, for the form
 }
 
 func sshCommand(h host) string {
@@ -738,6 +691,21 @@ func sshCommand(h host) string {
 		return "ssh -p " + strconv.Itoa(h.Port) + " " + target
 	}
 	return "ssh " + target
+}
+
+// Address is user@host:port as the lists show it, without the usual port.
+func (h host) Address() string {
+	a := h.Host
+	if strings.Contains(a, ":") {
+		a = "[" + a + "]"
+	}
+	if h.User != "" {
+		a = h.User + "@" + a
+	}
+	if h.Port != 0 && h.Port != 22 {
+		a += ":" + strconv.Itoa(h.Port)
+	}
+	return a
 }
 
 func (s *Server) hostPage(w http.ResponseWriter, r *http.Request, v session) {
@@ -755,8 +723,12 @@ func (s *Server) showHost(w http.ResponseWriter, r *http.Request, v session, sp 
 		s.internal(w, e)
 		return
 	}
-	d := hostData{Space: navSpace{ID: sp.ID, Name: spaceName(sp), Locked: !writable(v, sp)}, Writable: writable(v, sp),
-		Folders: c.sortedFolders(), Keys: c.keys, Creds: c.creds, Proxies: c.proxies}
+	d := hostData{Space: navOf(v, sp), Writable: writable(v, sp), Folders: c.sortedFolders(), Keys: c.keys, Creds: c.creds, Proxies: c.proxies,
+		State: listBack(r, sp.ID)}
+	if r.Method == http.MethodPost {
+		d.State = r.PostFormValue("back")
+	}
+	d.Back = backTo("/s/"+sp.ID, d.State)
 	if id == "" {
 		if !d.Writable {
 			s.render(w, r, http.StatusForbidden, "error", v, page{Title: "只读空间", Message: "你在这个空间里只能查看和连接主机。"})
@@ -776,7 +748,7 @@ func (s *Server) showHost(w http.ResponseWriter, r *http.Request, v session, sp 
 		}
 	}
 	if form != nil {
-		form.HasSecret, form.UpdatedAt, form.UpdatedBy = d.Host.HasSecret, d.Host.UpdatedAt, d.Host.UpdatedBy
+		form.HasSecret, form.UpdatedAt, form.UpdatedBy, form.Fingerprint = d.Host.HasSecret, d.Host.UpdatedAt, d.Host.UpdatedBy, d.Host.Fingerprint
 		d.Host = *form
 	}
 	d.SSH = sshCommand(d.Host)
@@ -785,7 +757,7 @@ func (s *Server) showHost(w http.ResponseWriter, r *http.Request, v session, sp 
 	if d.New {
 		title = "新建主机"
 	}
-	s.render(w, r, status, "host", v, page{Title: title, Error: msg, Data: d})
+	s.render(w, r, status, "host", v, page{Title: title, Section: "hosts", Error: msg, Data: d})
 }
 
 var auths = map[string]bool{"password": true, "key": true, "agent": true, "keyboard": true}
@@ -937,7 +909,7 @@ func (s *Server) saveHost(w http.ResponseWriter, r *http.Request, v session) {
 		bad(msg)
 		return
 	}
-	s.done(w, r, "/s/"+sp.ID, "已保存 "+h.Name)
+	s.done(w, r, back(r, "/s/"+sp.ID), "已保存 "+h.Name)
 }
 
 func (s *Server) deleteHost(w http.ResponseWriter, r *http.Request, v session) {
@@ -956,7 +928,7 @@ func (s *Server) deleteHost(w http.ResponseWriter, r *http.Request, v session) {
 		s.showHost(w, r, v, sp, id, http.StatusConflict, msg, nil)
 		return
 	}
-	s.done(w, r, "/s/"+sp.ID, "已删除")
+	s.done(w, r, back(r, "/s/"+sp.ID), "已删除")
 }
 
 // Folders.
@@ -966,24 +938,25 @@ func (s *Server) saveFolder(w http.ResponseWriter, r *http.Request, v session) {
 	if !ok {
 		return
 	}
-	name, id := strings.TrimSpace(r.PostFormValue("name")), r.PostFormValue("id")
-	back := "/s/" + sp.ID
-	if name == "" || len(name) > 200 {
-		s.done(w, r, back, "目录名不能为空")
+	form := folderForm{ID: r.PostFormValue("id"), Name: strings.TrimSpace(r.PostFormValue("name")), Parent: r.PostFormValue("parent")}
+	bad := func(msg string) { s.showSpace(w, r, v, sp, http.StatusBadRequest, msg, &form) }
+	if form.Name == "" || len(form.Name) > 200 {
+		bad("目录名不能为空（200 字以内）")
 		return
 	}
-	if strings.ContainsAny(name, "/\\\x00") { // NextShell refuses them (model.NormalizeFolderName)
-		s.done(w, r, back, "目录名不能含 / 或 \\")
+	if strings.ContainsAny(form.Name, "/\\\x00") { // NextShell refuses them (model.NormalizeFolderName)
+		bad("目录名不能含 / 或 \\")
 		return
 	}
 	data := map[string]json.RawMessage{}
 	var rev int64
+	id := form.ID
 	if id == "" {
 		id = uuid.NewString()
 		data["sortIndex"], _ = json.Marshal(0)
-		data["createdAt"], _ = json.Marshal(time.Now().UTC().Format("2006-01-02T15:04:05.000Z"))
-		if p := r.PostFormValue("parent"); p != "" {
-			data["parentId"], _ = json.Marshal(p)
+		data["createdAt"], _ = json.Marshal(now())
+		if form.Parent != "" {
+			data["parentId"], _ = json.Marshal(form.Parent)
 		}
 	} else {
 		rec, ok, e := s.Store.Record(sp.ID, "folder", id)
@@ -992,23 +965,24 @@ func (s *Server) saveFolder(w http.ResponseWriter, r *http.Request, v session) {
 			return
 		}
 		if !ok || json.Unmarshal(rec.Data, &data) != nil {
-			s.done(w, r, back, "这个目录已经不在了")
+			s.refuse(w, r, back(r, "/s/"+sp.ID), "这个目录已经不在了")
 			return
 		}
 		rev = rec.Revision
 	}
 	data["id"], _ = json.Marshal(id)
-	data["name"], _ = json.Marshal(name)
+	data["name"], _ = json.Marshal(form.Name)
 	raw, _ := json.Marshal(data)
 	msg, e := s.push(sp, v, syncapi.Change{Kind: "folder", ID: id, BaseRevision: rev, Data: raw})
 	if e != nil {
 		s.internal(w, e)
 		return
 	}
-	if msg == "" {
-		msg = "已保存目录 " + name
+	if msg != "" {
+		bad(msg)
+		return
 	}
-	s.done(w, r, back, msg)
+	s.done(w, r, back(r, "/s/"+sp.ID), "已保存目录 "+form.Name)
 }
 
 func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request, v session) {
@@ -1016,7 +990,7 @@ func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request, v session)
 	if !ok {
 		return
 	}
-	back := "/s/" + sp.ID
+	to := back(r, "/s/"+sp.ID)
 	c, e := s.contents(sp.ID)
 	if e != nil {
 		s.internal(w, e)
@@ -1024,11 +998,11 @@ func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request, v session)
 	}
 	f := c.folders[r.PathValue("id")]
 	if f == nil {
-		s.done(w, r, back, "这个目录已经不在了")
+		s.refuse(w, r, to, "这个目录已经不在了")
 		return
 	}
 	if f.Used {
-		s.done(w, r, back, "目录「"+f.Name+"」里还有主机或子目录，先把它们移走")
+		s.refuse(w, r, to, "目录「"+f.Name+"」里还有主机或子目录，先把它们移走")
 		return
 	}
 	msg, e := s.push(sp, v, syncapi.Change{Kind: "folder", ID: f.ID, BaseRevision: f.Revision, Deleted: true})
@@ -1036,10 +1010,16 @@ func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request, v session)
 		s.internal(w, e)
 		return
 	}
-	if msg == "" {
-		msg = "已删除目录 " + f.Name
+	if msg != "" {
+		s.refuse(w, r, to, msg)
+		return
 	}
-	s.done(w, r, back, msg)
+	// On to the folder it was in.
+	to = "/s/" + sp.ID
+	if c.folders[f.ParentID] != nil {
+		to = backTo(to, "", param{"folder", f.ParentID})
+	}
+	s.done(w, r, to, "已删除目录 "+f.Name)
 }
 
 // My account.
@@ -1049,12 +1029,16 @@ type meData struct {
 }
 
 func (s *Server) mePage(w http.ResponseWriter, r *http.Request, v session) {
+	s.showMe(w, r, v, http.StatusOK, "")
+}
+
+func (s *Server) showMe(w http.ResponseWriter, r *http.Request, v session, status int, msg string) {
 	ds, e := s.Store.Devices(v.Account.ID)
 	if e != nil {
 		s.internal(w, e)
 		return
 	}
-	s.render(w, r, http.StatusOK, "me", v, page{Title: "我的账号", Section: "me", Data: meData{ds}})
+	s.render(w, r, status, "me", v, page{Title: "我的账号", Section: "me", Error: msg, Data: meData{ds}})
 }
 
 func (s *Server) myPassword(w http.ResponseWriter, r *http.Request, v session) {
@@ -1063,16 +1047,16 @@ func (s *Server) myPassword(w http.ResponseWriter, r *http.Request, v session) {
 			s.internal(w, e)
 			return
 		}
-		s.done(w, r, "/me", "当前密码不对，密码没有修改")
+		s.showMe(w, r, v, http.StatusBadRequest, "当前密码不对，密码没有修改")
 		return
 	}
 	pw := r.PostFormValue("password")
 	if pw != r.PostFormValue("confirm") {
-		s.done(w, r, "/me", "两次输入的新密码不一致")
+		s.showMe(w, r, v, http.StatusBadRequest, "两次输入的新密码不一致")
 		return
 	}
 	if e := s.Store.SetPassword(v.Account.Name, pw); e != nil {
-		s.done(w, r, "/me", e.Error())
+		s.showMe(w, r, v, http.StatusBadRequest, e.Error())
 		return
 	}
 	s.audit(v, "account.password", "", v.Account.Name, "")
@@ -1087,7 +1071,7 @@ func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request, v session)
 		return
 	}
 	if !ok || d.Account != v.Account.ID {
-		s.done(w, r, "/me", "找不到这台设备")
+		s.refuse(w, r, "/me", "找不到这台设备")
 		return
 	}
 	if e = s.Store.RevokeDevice(d.ID); e != nil {
@@ -1096,280 +1080,6 @@ func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request, v session)
 	}
 	s.audit(v, "device.revoke", "", d.Name, "")
 	s.done(w, r, "/me", "已让「"+d.Name+"」退出登录")
-}
-
-// Admin: accounts.
-
-func (s *Server) accountsPage(w http.ResponseWriter, r *http.Request, v session) {
-	list, e := s.Store.Accounts()
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	s.render(w, r, http.StatusOK, "accounts", v, page{Title: "账号", Section: "accounts", Data: list})
-}
-
-func (s *Server) addAccount(w http.ResponseWriter, r *http.Request, v session) {
-	name := strings.TrimSpace(r.PostFormValue("name"))
-	if _, e := s.Store.AddAccount(name, r.PostFormValue("password"), r.PostFormValue("role")); e != nil {
-		s.done(w, r, "/admin/accounts", "没有新建："+e.Error())
-		return
-	}
-	s.audit(v, "account.add", "", name, roleNames[r.PostFormValue("role")])
-	s.done(w, r, "/admin/accounts", "已新建账号 "+name)
-}
-
-func (s *Server) setRole(w http.ResponseWriter, r *http.Request, v session) {
-	name, role := r.PathValue("name"), r.PostFormValue("role")
-	if name == v.Account.Name {
-		s.done(w, r, "/admin/accounts", "不能改自己的角色，请让另一位管理员来改")
-		return
-	}
-	if e := s.Store.SetRole(name, role); e != nil {
-		s.done(w, r, "/admin/accounts", e.Error())
-		return
-	}
-	s.audit(v, "account.role", "", name, roleNames[role])
-	s.done(w, r, "/admin/accounts", name+" 的角色已改")
-}
-
-func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request, v session) {
-	name := r.PathValue("name")
-	if e := s.Store.SetPassword(name, r.PostFormValue("password")); e != nil {
-		s.done(w, r, "/admin/accounts", "没有修改："+e.Error())
-		return
-	}
-	s.audit(v, "account.password", "", name, "")
-	if name == v.Account.Name {
-		s.done(w, r, "/login", "密码已修改，请重新登录")
-		return
-	}
-	s.done(w, r, "/admin/accounts", "已重设 "+name+" 的密码，它的设备都已退出登录")
-}
-
-// Admin: spaces.
-
-type sharedSpace struct {
-	store.Space
-	Viewers, Hosts int
-}
-
-func (s *Server) spacesPage(w http.ResponseWriter, r *http.Request, v session) {
-	all, e := s.Store.Spaces()
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	var out []sharedSpace
-	for _, sp := range all {
-		if sp.Owner != "" {
-			continue
-		}
-		vs, e := s.Store.Viewers(sp.ID)
-		if e != nil {
-			s.internal(w, e)
-			return
-		}
-		c, e := s.contents(sp.ID)
-		if e != nil {
-			s.internal(w, e)
-			return
-		}
-		out = append(out, sharedSpace{sp, len(vs), len(c.hosts)})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	s.render(w, r, http.StatusOK, "spaces", v, page{Title: "共享空间", Section: "spaces", Data: out})
-}
-
-func (s *Server) createSpace(w http.ResponseWriter, r *http.Request, v session) {
-	sp, e := s.Store.CreateSpace(r.PostFormValue("name"))
-	if store.IsBadName(e) {
-		s.done(w, r, "/admin/spaces", "空间名不能为空")
-		return
-	}
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	s.audit(v, "space.create", sp.Name, "", "")
-	s.done(w, r, "/admin/spaces/"+sp.ID, "已新建空间。勾选能看见它的员工；管理员都能看见。")
-}
-
-type spaceAdminData struct {
-	Space   store.Space
-	Members []memberChoice
-	Admins  []store.Account
-	Hosts   int
-}
-
-type memberChoice struct {
-	store.Account
-	Checked bool
-}
-
-func (s *Server) sharedSpace(w http.ResponseWriter, r *http.Request, v session) (store.Space, bool) {
-	sp, ok, e := s.Store.Space(r.PathValue("space"))
-	if e != nil {
-		s.internal(w, e)
-		return sp, false
-	}
-	if !ok || sp.Owner != "" {
-		s.render(w, r, http.StatusNotFound, "error", v, page{Title: "找不到空间", Message: "没有这个共享空间。"})
-		return sp, false
-	}
-	return sp, true
-}
-
-func (s *Server) spaceAdminPage(w http.ResponseWriter, r *http.Request, v session) {
-	sp, ok := s.sharedSpace(w, r, v)
-	if !ok {
-		return
-	}
-	all, e := s.Store.Accounts()
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	vs, e := s.Store.Viewers(sp.ID)
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	c, e := s.contents(sp.ID)
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	in := map[string]bool{}
-	for _, a := range vs {
-		in[a.ID] = true
-	}
-	d := spaceAdminData{Space: sp, Hosts: len(c.hosts)}
-	for _, a := range all {
-		if a.Role == syncapi.RoleAdmin {
-			d.Admins = append(d.Admins, a)
-		} else {
-			d.Members = append(d.Members, memberChoice{a, in[a.ID]})
-		}
-	}
-	s.render(w, r, http.StatusOK, "space_admin", v, page{Title: sp.Name, Section: "spaces", Data: d})
-}
-
-func (s *Server) renameSpace(w http.ResponseWriter, r *http.Request, v session) {
-	sp, ok := s.sharedSpace(w, r, v)
-	if !ok {
-		return
-	}
-	back := "/admin/spaces/" + sp.ID
-	if e := s.Store.RenameSpace(sp.ID, r.PostFormValue("name")); e != nil {
-		if store.IsBadName(e) {
-			s.done(w, r, back, "空间名不能为空")
-			return
-		}
-		s.internal(w, e)
-		return
-	}
-	s.audit(v, "space.rename", strings.TrimSpace(r.PostFormValue("name")), "", "原名 "+sp.Name)
-	s.done(w, r, back, "已改名")
-}
-
-func (s *Server) setViewers(w http.ResponseWriter, r *http.Request, v session) {
-	sp, ok := s.sharedSpace(w, r, v)
-	if !ok {
-		return
-	}
-	ok, e := s.Store.SetViewers(sp.ID, r.PostForm["viewer"])
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	if !ok {
-		s.done(w, r, "/admin/spaces/"+sp.ID, "有账号刚被删除，请刷新后再选")
-		return
-	}
-	var names []string
-	if vs, e := s.Store.Viewers(sp.ID); e == nil {
-		for _, a := range vs {
-			names = append(names, a.Name)
-		}
-	}
-	detail := "只有管理员"
-	if len(names) > 0 {
-		detail = "员工：" + strings.Join(names, "、")
-	}
-	s.audit(v, "space.viewers", sp.Name, "", detail)
-	s.done(w, r, "/admin/spaces/"+sp.ID, "已保存可见范围")
-}
-
-func (s *Server) deleteSpace(w http.ResponseWriter, r *http.Request, v session) {
-	sp, ok := s.sharedSpace(w, r, v)
-	if !ok {
-		return
-	}
-	if strings.TrimSpace(r.PostFormValue("confirm")) != sp.Name {
-		s.done(w, r, "/admin/spaces/"+sp.ID, "没有删除：请输入空间名确认")
-		return
-	}
-	c, e := s.contents(sp.ID)
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	if e := s.Store.DeleteSpace(sp.ID); e != nil {
-		s.internal(w, e)
-		return
-	}
-	s.audit(v, "space.delete", sp.Name, "", strconv.Itoa(len(c.hosts))+" 台主机")
-	s.done(w, r, "/admin/spaces", "已删除空间 "+sp.Name)
-}
-
-var roleNames = map[string]string{syncapi.RoleAdmin: "管理员", syncapi.RoleMember: "员工"}
-
-// audit logs an admin operation; a failure to log is reported but does not undo it.
-func (s *Server) audit(v session, action, space, target, detail string) {
-	if e := s.Store.Audit(v.Account, store.AuditEntry{Via: store.ViaWeb, Action: action, Space: space, Target: target, Detail: detail}); e != nil {
-		log.Printf("web: audit %s: %v", action, e)
-	}
-}
-
-func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request, v session) {
-	name := r.PathValue("name")
-	switch {
-	case name == v.Account.Name:
-		s.done(w, r, "/admin/accounts", "不能删除自己，请让另一位管理员来删")
-		return
-	case strings.TrimSpace(r.PostFormValue("confirm")) != name:
-		s.done(w, r, "/admin/accounts", "没有删除：请输入账号名确认")
-		return
-	}
-	a, e := s.Store.DeleteAccount(name)
-	if e != nil {
-		s.done(w, r, "/admin/accounts", "没有删除："+e.Error())
-		return
-	}
-	s.audit(v, "account.delete", "", name, roleNames[a.Role])
-	s.done(w, r, "/admin/accounts", "已删除账号 "+name+"：它的私人空间、设备和登录都已清除")
-}
-
-type auditData struct {
-	Entries  []store.AuditEntry
-	Who      string
-	Accounts []store.Account
-}
-
-func (s *Server) auditPage(w http.ResponseWriter, r *http.Request, v session) {
-	who := r.URL.Query().Get("who")
-	list, e := s.Store.AuditLog(500, who)
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	all, e := s.Store.Accounts()
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	s.render(w, r, http.StatusOK, "audit", v, page{Title: "操作记录", Section: "log", Data: auditData{list, who, all}})
 }
 
 var placeholderRE = regexp.MustCompile(`\[#[A-Za-z0-9_]+\]`)

@@ -1,73 +1,108 @@
-{{define "space"}}{{template "top" .}}{{with .Data}}
-<div class="head">
-  <div>
-    <h1>{{.Space.Name}}{{if .Space.Locked}} <span class="tag">只读</span>{{end}}</h1>
-    <p class="sub">{{.Total}} 台主机{{if .Space.Locked}} · 你可以查看和连接，不能修改{{end}}</p>
-  </div>
-  <div class="actions">
-    <form method="get" class="search" role="search"><input name="q" value="{{.Query}}" placeholder="搜索名称、地址、用户…" aria-label="搜索主机"></form>
-    <a class="button" href="/s/{{.Space.ID}}/keys">密钥和凭据</a>
-    <a class="button" href="/s/{{.Space.ID}}/commands">命令</a>
-    {{if .Writable}}<a class="button" href="/s/{{.Space.ID}}/batch">批量设置登录</a>
-    <a class="button" href="/s/{{.Space.ID}}/import">从 FinalShell 导入</a>
-    <a class="button primary" href="/s/{{.Space.ID}}/hosts/new">新建主机</a>{{end}}
-  </div>
-</div>
-{{if .Lacking}}<div class="banner"><span><b>{{.Lacking}}</b> 台主机还缺密钥或密码，不能直接登录{{if .LackingKeys}}（其中 {{.LackingKeys}} 台缺密钥）{{end}}。</span>{{if .Writable}}<a class="button primary" href="/s/{{.Space.ID}}/batch?need=1">一次设置登录方式</a>{{end}}</div>{{end}}
-{{if not .Total}}
-  <div class="empty-state">
-    <p><b>这里还没有主机。</b></p>
-    {{if .Writable}}<p>在这里新建，或在 NextShell 的连接管理器里把主机复制到「{{.Space.Name}}」。</p>{{else}}<p>管理员把主机放进来之后，这里和 NextShell 里都会出现。</p>{{end}}
-  </div>
-{{else if not .Shown}}
-  <p class="empty-state">没有匹配「{{.Query}}」的主机。</p>
-{{end}}
-{{$space := .Space.ID}}{{$term := .Terminal}}
-{{range .Groups}}
-<section class="group">
-  <h2>{{if .ID}}<span class="ico folder" aria-hidden="true"></span>{{.Path}}{{else}}未归类{{end}} <span class="count">{{len .Hosts}}</span></h2>
-  <table class="hosts">
-    <colgroup><col class="c-name"><col class="c-addr"><col class="c-auth"><col class="c-when"><col class="c-act"></colgroup>
-    <thead><tr><th>名称</th><th>地址</th><th>认证</th><th>最后修改</th><th><span class="sr">连接</span></th></tr></thead>
-    <tbody>
-    {{range .Hosts}}
-    <tr>
-      <td><a href="/s/{{$space}}/hosts/{{.ID}}" class="hostname">{{.Name}}</a>{{if eq .Lacks "key"}} <span class="tag warn" title="要用密钥登录，还没有选密钥">缺密钥</span>{{else if eq .Lacks "password"}} <span class="tag" title="没有存密码：NextShell 连接时会问，网页终端连不上">未存密码</span>{{end}}{{if .Notes}}<div class="note">{{.Notes}}</div>{{end}}</td>
-      <td class="mono">{{if .User}}{{.User}}@{{end}}{{.Host}}{{if ne .Port 22}}:{{.Port}}{{end}}</td>
-      <td>{{authName .Auth}}{{if .CredentialName}} · {{.CredentialName}}{{else if .KeyName}} · {{.KeyName}}{{end}}</td>
-      <td class="muted">{{since .UpdatedAt}} · {{.UpdatedBy}}</td>
-      <td class="right">{{if $term}}<a class="button term" href="/s/{{$space}}/hosts/{{.ID}}/terminal" target="_blank" rel="noopener" title="在新标签页打开网页终端">终端</a>{{end}}<button class="copy" type="button" data-copy="{{.SSH}}" title="复制 {{.SSH}}" aria-label="复制 ssh 命令">复制</button></td>
-    </tr>
-    {{end}}
-    </tbody>
-  </table>
-</section>
-{{end}}
-{{if .Writable}}
-<details class="folders">
-  <summary>目录（{{len .Folders}}）</summary>
-  <ul class="folder-list">
-  {{range .Folders}}
-    <li>
-      <form method="post" action="/s/{{$space}}/folders" class="inline">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
-        <span class="path muted">{{.Path}}</span>
-        <input name="name" value="{{.Name}}" aria-label="目录名" required maxlength="200">
-        <button>改名</button>
-      </form>
-      <form method="post" action="/s/{{$space}}/folders/{{.ID}}/delete" class="inline">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <button class="danger" {{if .Used}}disabled title="里面还有主机或子目录"{{end}}>删除</button>
-      </form>
-    </li>
-  {{end}}
+{{define "space"}}{{template "top" .}}{{with .Data}}{{$sp := .Space.ID}}{{$w := .Writable}}{{$l := .List}}
+<header>
+  <h1>主机</h1>
+  {{template "search" (dict "List" .List "Hint" "搜索名称、地址、用户、备注")}}
+  {{if $w}}<details class="menu">
+    <summary class="button">更多 {{icon "down"}}</summary>
+    <ul><li><a href="/s/{{$sp}}/import">从 FinalShell 导入</a></li><li><a href="/s/{{$sp}}/batch{{if .In}}?folder={{.In}}{{end}}">批量设置登录</a></li></ul>
+  </details>
+  <a class="button primary" href="/s/{{$sp}}/hosts/new{{if .Folder}}?folder={{.Folder.ID}}{{end}}">新建主机</a>{{end}}
+</header>
+<div class="split">
+<nav class="tree" aria-label="目录">
+  <div class="tree-head"><span>目录</span>{{if $w}}<a class="button quiet" href="{{.List.With "new" "folder"}}" data-drawer="new-folder">新建</a>{{end}}
+    <input type="checkbox" id="folders" class="sr toggle" aria-label="展开目录"><label for="folders" class="button tree-button" aria-hidden="true">{{if .Folder}}{{.Folder.Name}}{{else if .In}}未归类{{else}}全部主机{{end}} {{icon "down"}}</label></div>
+  <ul class="tree-body">
+    <li><a href="{{.List.Filter "folder" ""}}"{{if not .In}} aria-current="true"{{end}}>{{icon "host"}}<span class="grow">全部主机</span><em>{{num .Total}}</em></a></li>
+    {{range .Tree}}{{template "treenode" (dict "Node" . "Edit" (and $w ($l.With "edit" "folder")))}}{{end}}
+    <li><a href="{{.List.Filter "folder" "none"}}"{{if eq .In "none"}} aria-current="true"{{end}}>{{icon "folder"}}<span class="grow">未归类</span><em>{{num .Loose}}</em></a></li>
   </ul>
-  <form method="post" action="/s/{{$space}}/folders" class="inline new-folder">
-    <input type="hidden" name="csrf" value="{{$.CSRF}}">
-    <input name="name" placeholder="新目录名" required maxlength="200" aria-label="新目录名">
-    <select name="parent" aria-label="上级目录"><option value="">顶层</option>{{range .Folders}}<option value="{{.ID}}">{{.Path}}</option>{{end}}</select>
-    <button>新建目录</button>
+</nav>
+<div class="list">
+  {{if .Chips}}<div class="bar">{{range .Chips}}<a class="chip" href="{{.Clear}}" title="取消这个条件">{{.Text}}{{icon "x"}}<span class="sr">取消这个条件</span></a>{{end}}
+    {{if and $w ($l.Keep.Get "need") .Hosts}}<span class="grow"></span><a class="link" href="/s/{{$sp}}/batch?need=1{{if .In}}&amp;folder={{.In}}{{end}}{{with $l.Keep.Get "q"}}&amp;q={{.}}{{end}}">给它们设置登录</a>{{end}}</div>
+  {{else if .Lacking}}<div class="bar tip">{{icon "warn"}}<span><b>{{.Lacking}}</b> 台主机还缺密钥或密码，不能直接登录{{if .LackingKeys}}（其中 {{.LackingKeys}} 台缺密钥）{{end}}</span><a class="link" href="/s/{{$sp}}?need=1">只看这些</a></div>{{end}}
+  {{if not .Hosts}}<div class="scroll empty">
+    {{if not .Total}}<p><b>这里还没有主机</b></p>
+    {{if $w}}<p>在这里新建，或在 NextShell 的连接管理器里把主机复制到「{{.Space.Name}}」。</p>{{else}}<p>管理员把主机放进来之后，这里和 NextShell 里都会出现。</p>{{end}}
+    {{else if $l.Keep.Get "q"}}<p>没有匹配「{{$l.Keep.Get "q"}}」的主机。</p>{{if .In}}<p><a class="link" href="{{$l.Filter "folder" ""}}">在全部主机里搜索</a></p>{{end}}
+    {{else}}<p>没有符合条件的主机。</p>{{end}}
+  </div>{{else}}
+  {{if $w}}<form method="post" action="/s/{{$sp}}/pick" class="picks" data-picks autocomplete="off">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+    <div class="bar selected"><b data-count role="status">对勾选的主机</b>
+      <button name="do" value="login">设置登录</button><button name="do" value="move">移动到目录</button><button name="do" value="proxy">设置代理</button><button name="do" value="delete" class="danger">删除</button>
+      <span class="grow"></span><button type="reset" class="quiet">取消选择</button></div>
+  {{else}}<div class="picks">{{end}}
+    <div class="scroll"><table class="hosts">
+      <thead><tr>{{if $w}}<th class="tick"><input type="checkbox" data-all aria-label="全选本页" title="全选本页"></th>{{end}}<th>名称</th><th>地址</th><th class="extra">登录方式</th><th class="extra">最后修改</th><th><span class="sr">连接</span></th></tr></thead>
+      <tbody>{{range .Hosts}}<tr>
+        {{if $w}}<td class="tick"><input type="checkbox" name="host" value="{{.ID}}" aria-label="选择 {{.Name}}"></td>{{end}}
+        <td><a href="/s/{{$sp}}/hosts/{{.ID}}" class="name cut" title="{{.Name}}">{{.Name}}</a>{{if .Notes}}<small class="cut extra" title="{{.Notes}}">{{firstLine .Notes}}</small>{{end}}</td>
+        <td class="mono"><span class="cut" title="{{.Address}}">{{.Address}}</span></td>
+        <td class="extra">{{template "how" .}}</td>
+        <td class="muted extra">{{since .UpdatedAt}} · {{.UpdatedBy}}</td>
+        <td class="acts">{{if $.Data.Terminal}}<a class="button quiet" href="/s/{{$sp}}/hosts/{{.ID}}/terminal" target="_blank" rel="noopener" title="在新标签页打开网页终端">终端</a>{{end}}<button class="quiet copy" type="button" data-copy="{{.SSH}}" title="复制 {{.SSH}}" aria-label="复制 {{.Name}} 的 ssh 命令">{{icon "copy"}}</button></td>
+      </tr>{{end}}</tbody>
+    </table></div>
+  {{if $w}}</form>{{else}}</div>{{end}}{{end}}
+  {{template "pager" .List}}
+</div>
+{{if $w}}
+<section class="drawer" id="new-folder" aria-label="新建目录"{{if ne .Open "new"}} hidden{{end}}>
+  <div class="drawer-head"><h2>新建目录</h2><a class="button quiet" href="{{$l.URL}}" aria-label="关闭">{{icon "x"}}</a></div>
+  <form method="post" action="/s/{{$sp}}/folders" class="fields">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+    <label>名称<input name="name" value="{{if eq .Open "new"}}{{.Form.Name}}{{end}}" required maxlength="200"{{if eq .Open "new"}} autofocus{{end}}></label>
+    <label>上级目录<select name="parent"><option value="">顶层</option>{{$p := .Form.Parent}}{{range .Folders}}<option value="{{.ID}}"{{if eq .ID $p}} selected{{end}}>{{.Path}}</option>{{end}}</select></label>
+    <div><button class="primary">新建目录</button></div>
   </form>
-</details>
-{{end}}
+</section>
+{{if eq .Open "edit"}}<section class="drawer" aria-label="目录设置">
+  <div class="drawer-head"><h2>目录「{{if .Folder}}{{.Folder.Name}}{{else}}{{.Form.Name}}{{end}}」</h2><a class="button quiet" href="{{$l.URL}}" aria-label="关闭">{{icon "x"}}</a></div>
+  <form method="post" action="/s/{{$sp}}/folders" class="fields">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}"><input type="hidden" name="id" value="{{.Form.ID}}">
+    <label>名称<span class="pair"><input name="name" value="{{.Form.Name}}" required maxlength="200"><button>改名</button></span></label>
+  </form>
+  <form method="post" action="/s/{{$sp}}/folders/{{.Form.ID}}/delete" class="drawer-foot" data-confirm="删除目录「{{.Form.Name}}」？">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$l.Back}}">
+    <button class="danger"{{if .Form.Used}} disabled{{end}}>删除目录</button>{{if .Form.Used}}<small>里面还有主机或子目录，不能删除</small>{{end}}
+  </form>
+</section>{{end}}{{end}}
+</div>
+{{end}}{{template "bottom" .}}{{end}}
+
+{{define "treenode"}}{{$edit := .Edit}}{{with .Node}}<li>
+  <a href="{{.URL}}"{{if .Selected}} aria-current="true"{{end}} title="{{.Name}}">{{icon "folder"}}<span class="grow">{{.Name}}</span><em>{{num .Hosts}}</em></a>{{if and .Selected $edit}}<a class="button quiet edit" href="{{$edit}}" aria-label="改名或删除「{{.Name}}」" title="改名或删除">{{icon "more"}}</a>{{end}}
+  {{if .Children}}<details data-folder-id="{{.ID}}"{{if .Open}} open{{end}}><summary aria-label="「{{.Name}}」的子目录">{{icon "right"}}</summary><ul>{{range .Children}}{{template "treenode" (dict "Node" . "Edit" $edit)}}{{end}}</ul></details>{{end}}
+</li>{{end}}{{end}}
+
+{{/* Moving or deleting the ticked hosts: which ones, and the one button that does it. */}}
+{{define "picked"}}{{template "top" .}}{{with .Data}}{{$sp := .Space.ID}}{{$n := len .Hosts}}
+<header><a class="button quiet" href="{{.Back}}" aria-label="回到主机">{{icon "left"}}</a><h1>{{if eq .Do "delete"}}删除 {{$n}} 台主机{{else}}移动 {{$n}} 台主机{{end}}</h1></header>
+<div class="split">
+<div class="list">
+  {{if .Gone}}<div class="bar tip">{{icon "warn"}}<span>勾选的主机里有 {{.Gone}} 台刚被别人删除，没有列在下面。</span></div>{{end}}
+  <div class="scroll"><table>
+    <thead><tr><th>名称</th><th>地址</th><th class="extra">目录</th><th class="extra">登录方式</th></tr></thead>
+    <tbody>{{range .Hosts}}<tr><td><b class="cut" title="{{.Name}}">{{.Name}}</b></td><td class="mono"><span class="cut" title="{{.Address}}">{{.Address}}</span></td><td class="muted extra">{{.Folder}}</td><td class="muted extra">{{template "how" .}}</td></tr>{{end}}</tbody>
+  </table></div>
+</div>
+<section class="drawer beside">
+  <form method="post" action="/s/{{$sp}}/hosts/{{.Do}}" class="fields">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{.State}}">
+    {{range .Hosts}}<input type="hidden" name="host" value="{{.ID}}"><input type="hidden" name="rev" value="{{.ID}}:{{.Revision}}">
+    {{end}}
+    {{if eq .Do "delete"}}<input type="hidden" name="confirm" value="{{$n}}">
+    <h2>确认删除</h2>
+    <p>这 {{$n}} 台主机会从「{{.Space.Name}}」里删除，所有人的 NextShell 下次同步时也会移除它们。<b>不能撤销。</b></p>
+    <div class="pair"><button class="danger solid">删除这 {{$n}} 台主机</button><a class="button" href="{{.Back}}">取消</a></div>
+    {{else}}<h2>移动到目录</h2>
+    <label>目录<select name="folder" required autofocus><option value="">选择目录…</option>{{$f := .Folder}}<option value="none"{{if eq $f "none"}} selected{{end}}>未归类</option>{{range .Folders}}<option value="{{.ID}}"{{if eq .ID $f}} selected{{end}}>{{.Path}}</option>{{end}}</select></label>
+    <div class="pair"><button class="primary">移动 {{$n}} 台主机</button><a class="button" href="{{.Back}}">取消</a></div>
+    {{end}}
+    <p class="hint">打开这一页之后又被别人改过的主机不会动，会列出来。</p>
+  </form>
+</section>
+</div>
 {{end}}{{template "bottom" .}}{{end}}

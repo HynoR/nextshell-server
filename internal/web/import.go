@@ -110,6 +110,9 @@ type importData struct {
 	Warnings []string
 	Rows     []importRow
 	More     int
+	Parent   string // as chosen, when the form failed
+	Folder   string
+	Dupe     string
 }
 
 type importRow struct {
@@ -122,7 +125,7 @@ func (s *Server) importPage(w http.ResponseWriter, r *http.Request, v session) {
 	if !ok {
 		return
 	}
-	s.render(w, r, http.StatusOK, "import", v, page{Title: "从 FinalShell 导入 · " + spaceName(sp), Data: importData{Space: navSpace{ID: sp.ID, Name: spaceName(sp)}}})
+	s.render(w, r, http.StatusOK, "import", v, page{Title: "从 FinalShell 导入 · " + spaceName(sp), Section: "hosts", Data: importData{Space: navSpace{ID: sp.ID, Name: spaceName(sp)}}})
 }
 
 // uploaded reads the files of the upload: those of a folder (at their paths), loose JSON files and zips.
@@ -215,7 +218,7 @@ func (s *Server) previewImport(w http.ResponseWriter, r *http.Request, v session
 	}
 	d := importData{Space: navSpace{ID: sp.ID, Name: spaceName(sp)}}
 	fail := func(msg string) {
-		s.render(w, r, http.StatusBadRequest, "import", v, page{Title: "从 FinalShell 导入 · " + d.Space.Name, Error: msg, Data: d})
+		s.render(w, r, http.StatusBadRequest, "import", v, page{Title: "从 FinalShell 导入 · " + d.Space.Name, Section: "hosts", Error: msg, Data: d})
 	}
 	if r.MultipartForm == nil {
 		fail("请选择 FinalShell 的 conn 文件夹，或它的 zip")
@@ -240,13 +243,16 @@ func (s *Server) previewImport(w http.ResponseWriter, r *http.Request, v session
 }
 
 func (s *Server) importPreviewPage(w http.ResponseWriter, r *http.Request, v session) {
-	sp, ok := s.writableSpace(w, r, v)
-	if !ok {
-		return
+	if sp, ok := s.writableSpace(w, r, v); ok {
+		s.showPreview(w, r, v, sp, http.StatusOK, "")
 	}
+}
+
+// showPreview renders what an upload would bring in; after a refused form, with what was chosen.
+func (s *Server) showPreview(w http.ResponseWriter, r *http.Request, v session, sp store.Space, status int, msg string) {
 	p := s.imports.get(r.PathValue("token"), v.Account.ID, sp.ID)
 	if p == nil {
-		s.done(w, r, "/s/"+sp.ID+"/import", "这次上传已过期，请重新选择文件")
+		s.refuse(w, r, "/s/"+sp.ID+"/import", "这次上传已过期，请重新选择文件")
 		return
 	}
 	c, e := s.contents(sp.ID)
@@ -259,7 +265,10 @@ func (s *Server) importPreviewPage(w http.ResponseWriter, r *http.Request, v ses
 		have[endpoint(h.User, h.Host, h.Port)] = true
 	}
 	d := importData{Space: navSpace{ID: sp.ID, Name: spaceName(sp)}, Token: r.PathValue("token"), Folders: c.sortedFolders(), Total: len(p.conns),
-		Skipped: p.skipped, Warnings: p.warnings}
+		Skipped: p.skipped, Warnings: p.warnings, Folder: "FinalShell 导入"}
+	if r.Method == http.MethodPost {
+		d.Parent, d.Folder, d.Dupe = r.PostFormValue("parent"), r.PostFormValue("new_folder"), r.PostFormValue("dupes")
+	}
 	groups := map[string]bool{}
 	for _, cn := range p.conns {
 		row := importRow{Folder: strings.Join(cn.Group, " / "), Name: cn.Name, Address: fmt.Sprintf("%s@%s:%d", cn.User, cn.Host, cn.Port), Dupe: have[endpoint(cn.User, cn.Host, cn.Port)]}
@@ -286,7 +295,7 @@ func (s *Server) importPreviewPage(w http.ResponseWriter, r *http.Request, v ses
 	}
 	d.Groups, d.More = len(groups), len(p.conns)-len(d.Rows)
 	sort.SliceStable(d.Rows, func(i, j int) bool { return d.Rows[i].Folder < d.Rows[j].Folder })
-	s.render(w, r, http.StatusOK, "import_preview", v, page{Title: "从 FinalShell 导入 · " + d.Space.Name, Data: d})
+	s.render(w, r, status, "import_preview", v, page{Title: "从 FinalShell 导入 · " + d.Space.Name, Section: "hosts", Error: msg, Data: d})
 }
 
 func (s *Server) commitImport(w http.ResponseWriter, r *http.Request, v session) {
@@ -297,7 +306,7 @@ func (s *Server) commitImport(w http.ResponseWriter, r *http.Request, v session)
 	token := r.PathValue("token")
 	p := s.imports.get(token, v.Account.ID, sp.ID)
 	if p == nil {
-		s.done(w, r, "/s/"+sp.ID+"/import", "这次上传已过期，请重新选择文件")
+		s.refuse(w, r, "/s/"+sp.ID+"/import", "这次上传已过期，请重新选择文件")
 		return
 	}
 	c, e := s.contents(sp.ID)
@@ -329,12 +338,12 @@ func (s *Server) commitImport(w http.ResponseWriter, r *http.Request, v session)
 	}
 	root := r.PostFormValue("parent")
 	if root != "" && c.folders[root] == nil {
-		s.done(w, r, "/s/"+sp.ID+"/import/"+token, "选的目录已经不在了，请重新选择")
+		s.showPreview(w, r, v, sp, http.StatusBadRequest, "选的目录已经不在了，请重新选择")
 		return
 	}
 	if name := strings.TrimSpace(r.PostFormValue("new_folder")); name != "" {
 		if len(name) > 200 || strings.ContainsAny(name, "/\\") {
-			s.done(w, r, "/s/"+sp.ID+"/import/"+token, "目录名不能含 / 或 \\")
+			s.showPreview(w, r, v, sp, http.StatusBadRequest, "目录名不能含 / 或 \\")
 			return
 		}
 		root = folder(root, name)
